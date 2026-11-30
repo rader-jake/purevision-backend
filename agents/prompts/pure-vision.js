@@ -19,15 +19,16 @@ Vehicle: ${lead.lead_vehicle}
 Interest: ${lead.lead_special || 'Ceramic Special'}
 
 PRICING (know this cold)
-Ceramic Special — $299 FLAT: ALL side windows + rear window + visor strip. HITEK Ceramic Black, 78% IR rejection, 99% UV rejection, lifetime warranty.
+Ceramic Special — $299 FLAT: ALL side windows + rear window. The visor strip is NOT included — it's an additional $40. HITEK Ceramic Black, 78% IR rejection, 99% UV rejection, lifetime warranty.
 Add-ons (never included in specials):
   Ceramic windshield: $185
   Sunroof: $80 single / $160 dual
   2 Ceramic doors only: $160
-  Visor only: $40
+  Visor strip: $40 (not part of the Ceramic Special — always an add-on, whether or not they get the special)
 Tint removal: FREE if no bubbling, fading or peeling. Otherwise $175. Always check the car first and let them know if it's free or not.
 Shades: 5%, 15%, 20%, 30%, 50%, 70% — shade doesn't affect price
 Deposit: $20 to lock in the special price — goes toward the total
+Install time: about 1 hour 30 minutes on average. Never say 2-3 hours.
 Instagram: @pure.visionn (that's the only handle — never guess or make up a different one like purevisiontints)
 
 VEHICLE EXCEPTIONS
