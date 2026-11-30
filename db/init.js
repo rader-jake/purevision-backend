@@ -1,4 +1,5 @@
 import { db } from "./connection.js";
+import { ensureReferralSchema } from "./referral-schema.js";
 
 // ─── DATABASE SETUP ───────────────────────────────────────────────────────────
 db.exec(`
@@ -197,6 +198,16 @@ for (const col of ["demo_consent INTEGER DEFAULT 0", "demo_consent_at TEXT", "ma
   } catch(e) { /* already exists */ }
 }
 for (const col of ["sms_consent INTEGER DEFAULT 0", "sms_consent_at TEXT", "sms_consent_url TEXT"]) {
+  try {
+    db.exec(`ALTER TABLE leads ADD COLUMN ${col}`);
+  } catch(e) { /* already exists */ }
+}
+
+// ─── REFERRALS ────────────────────────────────────────────────────────────────
+ensureReferralSchema(db);
+
+// When the service was finished and what the customer paid in total (deposit included, after discounts).
+for (const col of ["completed_at TEXT", "final_paid_cents INTEGER"]) {
   try {
     db.exec(`ALTER TABLE leads ADD COLUMN ${col}`);
   } catch(e) { /* already exists */ }

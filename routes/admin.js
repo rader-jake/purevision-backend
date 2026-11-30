@@ -9,6 +9,7 @@ import {
 } from "../services/calendar.js";
 import { cancelAllJobsForLead } from "../workers/follow-ups.js";
 import { triggerRetellCall } from "./retell.js";
+import { referrals, safeReferral } from "../services/referrals.js";
 
 const router = express.Router();
 
@@ -428,6 +429,8 @@ router.post('/admin/cancel-appointment', async (req, res) => {
 
     if (leadId) {
       db.prepare(`UPDATE leads SET call_status = 'pending', booked_at = NULL WHERE id = ? AND shop_id = ? AND call_status IN ('booked', 'confirmed')`).run(leadId, JORDY_SHOP);
+      // A cancelled booking can't produce a successful referral (they can be referred again later).
+      safeReferral('void on cancel', () => referrals.voidReferral({ shopId: JORDY_SHOP, leadId, reason: 'cancelled' }));
     }
     console.log(`[Calendar] Appointment cancelled: ${eventId} (lead ${leadId ?? 'n/a'})`);
     res.json({ success: true, lead_id: leadId });
@@ -584,6 +587,16 @@ router.post('/admin/update-lead-status', (req, res) => {
   const validStatuses = ['pending', 'booked', 'confirmed', 'dead', 'mia', 'opted_out', 'sms_fallback', 'completed', 'calling', 'claimed'];
   if (!validStatuses.includes(status)) {
     return res.status(400).json({ error: 'Invalid status' });
+  }
+  // A referred customer's job only counts as successful with the amount they paid, which this
+  // route doesn't take — send staff to the "complete" flow instead of silently losing the referral.
+  if (status === 'completed') {
+    const pending = safeReferral('lookup', () => {
+      const lead = db.prepare(`SELECT shop_id, lead_phone FROM leads WHERE id = ?`).get(lead_id);
+      const ref = lead && referrals.activeReferralFor(lead.shop_id, { leadId: Number(lead_id), phone: lead.lead_phone });
+      return ref?.status === 'pending';
+    });
+    if (pending) return res.status(409).json({ error: 'This customer was referred — mark them completed with the amount they paid so the referral counts.', amount_required: true });
   }
   db.prepare(`UPDATE leads SET call_status = ? WHERE id = ?`).run(status, lead_id);
   // If killing a lead, cancel all their pending jobs

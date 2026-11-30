@@ -14,6 +14,21 @@ import {
 } from "../services/calendar.js";
 import { cancelAllJobsForLead } from "../workers/follow-ups.js";
 import { last10 } from "../services/fire-text.js";
+import { referrals, ReferralError, REFERRAL_SHOP } from "../services/referrals.js";
+
+// Re-validates server-side and records the referral. Never throws.
+function tryApplyReferral(code, phone, leadId, source) {
+  try {
+    const r = referrals.attach({ shopId: REFERRAL_SHOP, code, phone, leadId, source: source === "code" ? "code" : "link" });
+    return { applied: true, discount_cents: r.discount_cents };
+  } catch (e) {
+    if (e instanceof ReferralError) {
+      return { applied: false, reason: e.reason === "invalid_code" || e.reason === "bad_phone" ? e.reason : "not_eligible" };
+    }
+    console.error("[Referral] apply failed (booking continues):", e.message);
+    return { applied: false, reason: "error" };
+  }
+}
 
 const router = express.Router();
 
@@ -387,9 +402,17 @@ router.post("/tools/create-deposit-link", async (req, res) => {
       console.warn(`[Create Deposit Link Tool] No lead found for phone ${lead_phone} — deposit link created but not linked to a lead`);
     }
 
+    // Referral booking page only. Sits after everything above, wrapped so that a problem here can
+    // never stop the customer getting their deposit link. Regular bookings send no code, so their
+    // response is exactly what it always was.
+    const referral = args.referral_code
+      ? tryApplyReferral(args.referral_code, lead_phone, lead?.id ?? null, args.referral_source)
+      : null;
+
     return res.json({
       success: true,
       deposit_url: depositUrl,
+      ...(referral ? { referral } : {}),
     });
 
   } catch (err) {

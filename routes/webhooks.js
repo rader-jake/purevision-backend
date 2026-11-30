@@ -13,6 +13,7 @@ import { INTEGRITY_SHOP, buildOpener, detectInboundIntent, last10, normalizePhon
 import { markDeadIfExhausted, repointLeadPhone } from "../services/fire-leads.js";
 import { isValidTwilioSignature } from "../services/twilio-signature.js";
 import { findLeadForInbound } from "../services/lead-lookup.js";
+import { referrals, safeReferral } from "../services/referrals.js";
 
 const router = express.Router();
 
@@ -45,6 +46,12 @@ function mapLead(payload, fieldMapping) {
     leadVehicle: payload[fieldMapping.leadVehicle] || "your vehicle",
     leadSpecial: leadSpecial,
   };
+}
+
+// " · REFERRAL: $20 off — take it off the balance" for referred customers, otherwise "".
+function referralNote(lead) {
+  const ref = safeReferral('lookup', () => referrals.activeReferralFor(lead.shop_id, { leadId: lead.id, phone: lead.lead_phone }));
+  return ref ? ` · REFERRAL: $${(ref.discount_cents / 100).toFixed(0)} off — take it off the balance` : '';
 }
 
 // ─── ROUTE: SQUARE PAYMENT WEBHOOK ───────────────────────────────────────────
@@ -93,7 +100,8 @@ router.post("/webhooks/square", async (req, res) => {
           lead_name:    lead.lead_name,
           lead_phone:   lead.lead_phone,
           lead_vehicle: lead.lead_vehicle,
-          lead_special: lead.lead_special,
+          // Referred customers: flag the discount right on the calendar event so it's seen at the shop.
+          lead_special: lead.lead_special + referralNote(lead),
           booked_at:    lead.pending_appointment_time,
         });
         db.prepare(`UPDATE leads SET booked_at = ? WHERE id = ?`)
@@ -111,6 +119,9 @@ router.post("/webhooks/square", async (req, res) => {
     // Mark deposit as paid
     db.prepare(`UPDATE leads SET deposit_paid = 1, call_status = 'confirmed' WHERE id = ?`)
       .run(lead.id);
+
+    // They're a paying customer now, so they get their own permanent referral code.
+    safeReferral('issue code', () => referrals.ensureCode(lead.shop_id, lead.lead_phone, lead.lead_name));
 
     // Send confirmation via SMS — plain text, no links/attachments
     let confirmMsg;
@@ -139,6 +150,15 @@ router.post("/webhooks/square", async (req, res) => {
     }
 
     console.log(`[Square Webhook] Lead ${lead.id} — ${lead.lead_name} CONFIRMED! Deposit paid.`);
+  } else if (eventType === "refund.created" || eventType === "refund.updated") {
+    // A refunded deposit means the referral is no longer happening (Square sends several events per
+    // refund, so only a COMPLETED one counts; voiding twice is a harmless no-op).
+    const refund = req.body.data?.object?.refund;
+    if (refund?.order_id && refund.status === "COMPLETED") {
+      const lead = db.prepare(`SELECT id, shop_id, lead_phone FROM leads WHERE square_order_id = ?`).get(refund.order_id);
+      if (lead) safeReferral('void on refund', () =>
+        referrals.voidReferral({ shopId: lead.shop_id, leadId: lead.id, phone: lead.lead_phone, reason: 'refunded' }));
+    }
   }
 
   res.status(200).json({ ok: true });

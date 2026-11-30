@@ -51,6 +51,10 @@ app.use(voiceRouter);
 import fireLeadsRouter from "./routes/fire-leads.js";
 app.use(fireLeadsRouter);
 
+import { referrals, safeReferral, REFERRAL_SHOP } from "./services/referrals.js";
+import referralsRouter from "./routes/referrals.js";
+app.use(referralsRouter);
+
 // routes/social.js is built but not mounted — social-post.js's import stays
 // commented out above until it's verified working (bug fix #2).
 // import socialRouter from "./routes/social.js";
@@ -99,4 +103,10 @@ app.listen(PORT, () => {
   console.log(`\nShopDesk backend running on port ${PORT}`);
   console.log(`Webhook:  http://localhost:${PORT}/webhook/ghl/pure-vision-tints`);
   console.log(`Worker:   Background job processor active\n`);
+
+  // Make sure every existing customer has a referral code (idempotent; never blocks startup).
+  safeReferral("startup backfill", () => {
+    const r = referrals.backfillCodes(REFERRAL_SHOP);
+    console.log(`[Referral] ${r.customers} customers, ${r.created} new codes`);
+  });
 });
