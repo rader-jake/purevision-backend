@@ -232,7 +232,7 @@ describe("public validate endpoint", () => {
 
 describe("staff endpoints", () => {
   test("all require the secret", async () => {
-    for (const p of ["overview", "customer", "search", "attribute", "void", "backfill", "import-customers"]) {
+    for (const p of ["overview", "customer", "search", "attribute", "void", "backfill", "import-customers", "past-customers", "remove-past-customer"]) {
       assert.equal((await post(`/admin/referrals/${p}`, { secret: "nope" })).status, 403, p);
       assert.equal((await post(`/admin/referrals/${p}`, {})).status, 403, p);
     }
@@ -256,6 +256,50 @@ describe("staff endpoints", () => {
     assert.equal(stranger.status, 400);
     const old = await staff("/admin/referrals/attribute", { referrer_phone: "7135550100", lead_id: addLead("Old", "+17135550301") });
     assert.equal(old.status, 409);
+  });
+
+  test("a friend who isn't in the system yet can be added by name and phone, with no text sent", async () => {
+    texts.length = 0;
+    const before = db.prepare(`SELECT COUNT(*) AS n FROM leads`).get().n;
+    const r = await staff("/admin/referrals/attribute", { referrer_phone: "7135550100", friend: { name: "  Brand New  ", phone: "(832) 555-0777" } });
+    assert.equal(r.body.success, true);
+    assert.equal(r.body.referral.source, "admin");
+    const l = lead(r.body.lead_id);
+    assert.deepEqual([l.lead_name, l.lead_phone, l.shop_id, l.call_status], ["Brand New", "+18325550777", SHOP, "pending"]);
+    assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM leads`).get().n, before + 1);
+    assert.equal(texts.length, 0, "adding a friend must never text them");
+    // same person again: reuses the lead, doesn't duplicate
+    const again = await staff("/admin/referrals/attribute", { referrer_phone: "7135550100", friend: { name: "Brand New", phone: "8325550777" } });
+    assert.equal(again.body.lead_id, r.body.lead_id);
+    assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM leads`).get().n, before + 1);
+  });
+
+  test("an ineligible friend is rejected and leaves no stray lead", async () => {
+    const before = db.prepare(`SELECT COUNT(*) AS n FROM leads`).get().n;
+    const r = await staff("/admin/referrals/attribute", { referrer_phone: "7135550100", friend: { name: "Rita Again", phone: "7135550100" } });
+    assert.equal(r.status, 409);
+    const old = await staff("/admin/referrals/attribute", { referrer_phone: "7135550100", friend: { name: "Walk In", phone: "7135550301" } });
+    assert.equal(old.status, 409);
+    assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM leads`).get().n, before);
+  });
+
+  test("bad friend details and missing choices are 400s", async () => {
+    for (const body of [{ friend: { name: "", phone: "8325550888" } }, { friend: { name: "X", phone: "123" } }, {}]) {
+      assert.equal((await staff("/admin/referrals/attribute", { referrer_phone: "7135550100", ...body })).status, 400);
+    }
+  });
+
+  test("imported past customers show up in search and the past-customer list, and can be undone", async () => {
+    await staff("/admin/referrals/import-customers", { customers: [{ name: "Searchable Sam", phone: "832-555-0222" }] });
+    const found = await staff("/admin/referrals/search", { q: "searchable" });
+    assert.equal(found.body.customers[0].phone, "8325550222");
+    const list = await staff("/admin/referrals/past-customers");
+    const sam = list.body.customers.find((c) => c.phone === "8325550222");
+    assert.match(sam.link, /referral-booking\?ref=PV/);
+    assert.equal((await post("/admin/referrals/past-customers", { secret: "nope" })).status, 403);
+    assert.equal((await staff("/admin/referrals/remove-past-customer", { phone: "8325550222" })).body.codeRemoved, true);
+    assert.equal((await staff("/admin/referrals/remove-past-customer", { phone: "8325550222" })).status, 404);
+    assert.equal((await staff("/admin/referrals/search", { q: "searchable" })).body.customers.length, 0);
   });
 
   test("overview and customer history add up, with a shareable link", async () => {

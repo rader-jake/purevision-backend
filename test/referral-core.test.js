@@ -79,6 +79,44 @@ describe("codes", () => {
   });
 });
 
+describe("past customers: list and undo", () => {
+  test("lists imported customers with their code, and undo removes a mistaken one", () => {
+    const t = setup();
+    t.svc.importKnownCustomers(SHOP, [{ phone: "713-555-0301", name: "Mistake Friend" }, { phone: "713-555-0302", name: "Real Past" }]);
+    t.svc.backfillCodes(SHOP);
+    const list = t.svc.listKnownCustomers(SHOP);
+    assert.deepEqual(list.map((c) => c.name).sort(), ["Mistake Friend", "Real Past"]);
+    assert.ok(list.every((c) => /^PV/.test(c.code) && c.referrals === 0));
+
+    assert.deepEqual(t.svc.removeKnownCustomer(SHOP, "(713) 555-0301"), { removed: true, codeRemoved: true });
+    assert.equal(t.svc.isExistingCustomer(SHOP, "7135550301"), false, "no longer counted as an existing customer");
+    assert.equal(t.svc.removeKnownCustomer(SHOP, "7135550301").reason, "not_found");
+    assert.equal(t.svc.listKnownCustomers(SHOP).length, 1);
+  });
+
+  test("a mistakenly imported friend can get the discount again after undo", () => {
+    const t = setup();
+    t.lead("Referrer", "7135550100", { paid: 1 });
+    const code = t.svc.ensureCode(SHOP, "7135550100").code;
+    t.svc.importKnownCustomers(SHOP, [{ phone: "7135550200", name: "Fran" }]);
+    assert.equal(t.svc.checkEligibility(SHOP, code, "7135550200").reason, "not_first_time");
+    t.svc.removeKnownCustomer(SHOP, "7135550200");
+    assert.equal(t.svc.checkEligibility(SHOP, code, "7135550200").ok, true);
+  });
+
+  test("keeps the code if they've referred anyone or are a customer another way", () => {
+    const t = setup();
+    t.svc.importKnownCustomers(SHOP, [{ phone: "7135550301", name: "Referrer Pal" }, { phone: "7135550302", name: "Also Paid" }]);
+    const pal = t.svc.ensureCode(SHOP, "7135550301").code;
+    t.svc.ensureCode(SHOP, "7135550302");
+    t.lead("Also Paid", "7135550302", { paid: 1 });
+    t.svc.attach({ shopId: SHOP, code: pal, phone: "7135550999" });
+    assert.equal(t.svc.removeKnownCustomer(SHOP, "7135550301").codeRemoved, false);
+    assert.equal(t.svc.removeKnownCustomer(SHOP, "7135550302").codeRemoved, false);
+    assert.ok(t.svc.findCode(SHOP, pal), "their link still works");
+  });
+});
+
 describe("eligibility and attach", () => {
   let t, code;
   beforeEach(() => {

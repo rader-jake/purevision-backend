@@ -102,15 +102,47 @@ router.post("/admin/referrals/search", staffOnly, (req, res) => {
 });
 
 // ─── STAFF: ATTRIBUTE A BOOKING TO A REFERRER MANUALLY ───────────────────────
+// The friend is either an existing lead (lead_id) or someone not in the system yet
+// (friend: { name, phone }) — in which case a lead is created for them. No text is sent.
 router.post("/admin/referrals/attribute", staffOnly, (req, res) => {
-  const { referrer_phone, lead_id } = req.body;
-  const lead = db.prepare(`SELECT * FROM leads WHERE id = ? AND shop_id = ?`).get(Number(lead_id), SHOP);
-  if (!lead) return res.status(404).json({ error: "Lead not found" });
+  const { referrer_phone, lead_id, friend } = req.body;
   try {
     const code = referrals.ensureCode(SHOP, referrer_phone);
     if (!code) return res.status(400).json({ error: "That person isn't an existing customer, so they have no referral code." });
-    const referral = referrals.attach({ shopId: SHOP, code: code.code, phone: lead.lead_phone, leadId: lead.id, source: "admin" });
-    res.json({ success: true, referral });
+
+    let lead = null;
+    let friendPhone = null;
+    if (lead_id) {
+      lead = db.prepare(`SELECT * FROM leads WHERE id = ? AND shop_id = ?`).get(Number(lead_id), SHOP);
+      if (!lead) return res.status(404).json({ error: "Lead not found" });
+      friendPhone = lead.lead_phone;
+    } else if (friend) {
+      friendPhone = phoneKey(friend.phone);
+      const name = String(friend.name || "").trim().slice(0, 120);
+      if (!friendPhone || !name) return res.status(400).json({ error: "Enter the friend's name and a 10-digit phone number." });
+      lead = db.prepare(`
+        SELECT * FROM leads WHERE shop_id = ?
+          AND substr(replace(replace(replace(replace(replace(lead_phone, '+', ''), '-', ''), ' ', ''), '(', ''), ')', ''), -10) = ?
+        ORDER BY created_at DESC LIMIT 1
+      `).get(SHOP, friendPhone) ?? null;
+      friend.name = name;
+    } else {
+      return res.status(400).json({ error: "Choose a lead or enter the friend's details." });
+    }
+
+    // Check first so a rejected friend never leaves a stray lead behind.
+    const check = referrals.checkEligibility(SHOP, code.code, friendPhone);
+    if (!check.ok) throw new ReferralError(check.reason);
+
+    const referral = db.transaction(() => {
+      if (!lead) {
+        const id = db.prepare(`INSERT INTO leads (shop_id, lead_name, lead_phone, call_status) VALUES (?, ?, ?, 'pending')`)
+          .run(SHOP, friend.name, `+1${friendPhone}`).lastInsertRowid;
+        lead = db.prepare(`SELECT * FROM leads WHERE id = ?`).get(id);
+      }
+      return referrals.attach({ shopId: SHOP, code: code.code, phone: friendPhone, leadId: lead.id, source: "admin" });
+    })();
+    res.json({ success: true, referral, lead_id: lead.id });
   } catch (e) {
     if (e instanceof ReferralError) return res.status(409).json({ error: friendly(e.reason), reason: e.reason });
     console.error("[Referral] attribute failed:", e.message);
@@ -126,6 +158,19 @@ router.post("/admin/referrals/void", staffOnly, (req, res) => {
 
 // ─── STAFF: ONE-TIME SETUP ───────────────────────────────────────────────────
 router.post("/admin/referrals/backfill", staffOnly, (_req, res) => res.json({ success: true, ...referrals.backfillCodes(SHOP) }));
+
+router.post("/admin/referrals/past-customers", staffOnly, (_req, res) => {
+  res.json({
+    success: true,
+    customers: referrals.listKnownCustomers(SHOP).map((c) => ({ ...c, link: c.code ? referralLink(c.code) : null })),
+  });
+});
+
+router.post("/admin/referrals/remove-past-customer", staffOnly, (req, res) => {
+  const r = referrals.removeKnownCustomer(SHOP, req.body.phone);
+  if (!r.removed) return res.status(404).json({ error: "That past customer wasn't found." });
+  res.json({ success: true, ...r });
+});
 
 router.post("/admin/referrals/import-customers", staffOnly, (req, res) => {
   const rows = Array.isArray(req.body.customers) ? req.body.customers.slice(0, 5000) : [];

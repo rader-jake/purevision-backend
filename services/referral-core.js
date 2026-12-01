@@ -141,6 +141,37 @@ export function createReferralService(db, { randomInt } = {}) {
     return { added, skipped };
   }
 
+  function listKnownCustomers(shopId) {
+    return db.prepare(`
+      SELECT k.phone, k.name, k.created_at, c.code,
+        (SELECT COUNT(*) FROM referrals r
+          WHERE r.shop_id = k.shop_id AND r.referrer_phone = k.phone AND r.status IN ('pending', 'completed')) AS referrals
+      FROM known_customers k
+      LEFT JOIN referral_codes c ON c.shop_id = k.shop_id AND c.phone = k.phone
+      WHERE k.shop_id = ? ORDER BY k.id DESC LIMIT 500
+    `).all(shopId);
+  }
+
+  /**
+   * Undo a past-customer import (e.g. a referred friend was added there by mistake, which would
+   * wrongly make them ineligible). Their code goes too, unless they've referred anyone or are
+   * a customer for another reason.
+   */
+  function removeKnownCustomer(shopId, rawPhone) {
+    const key = phoneKey(rawPhone);
+    if (!key) return { removed: false, reason: "bad_phone" };
+    return db.transaction(() => {
+      if (!db.prepare(`DELETE FROM known_customers WHERE shop_id = ? AND phone = ?`).run(shopId, key).changes) {
+        return { removed: false, reason: "not_found" };
+      }
+      const referredAnyone = db.prepare(`SELECT 1 FROM referrals WHERE shop_id = ? AND referrer_phone = ? LIMIT 1`).get(shopId, key);
+      const codeRemoved = !referredAnyone && !isExistingCustomer(shopId, key)
+        && db.prepare(`DELETE FROM referral_codes WHERE shop_id = ? AND phone = ?`).run(shopId, key).changes > 0;
+      logEvent(null, shopId, "known_customer_removed", { phone: key, codeRemoved });
+      return { removed: true, codeRemoved };
+    })();
+  }
+
   // ── eligibility ────────────────────────────────────────────────────────────
   /** Is this code real and the program on? Reveals nothing about the referrer. */
   function validateCode(shopId, rawCode) {
@@ -291,6 +322,7 @@ export function createReferralService(db, { randomInt } = {}) {
 
   return {
     getProgram, isExistingCustomer, ensureCode, findCode, backfillCodes, importKnownCustomers,
+    listKnownCustomers, removeKnownCustomer,
     validateCode, checkEligibility, attach, markCompleted, voidReferral,
     summary, topReferrers, listReferrals, activeReferralFor, customerName,
   };
