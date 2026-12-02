@@ -1,4 +1,5 @@
 import { google } from "googleapis";
+import { locationForDate } from "./locations.js";
 // ─── GOOGLE CALENDAR CLIENT ───────────────────────────────────────────────────
 export const googleAuth = new google.auth.JWT({
   email:  process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
@@ -136,4 +137,9 @@ export function centralDayRange(dateStr) {
   const [y, mo, d] = dateStr.split("-").map(Number);
   const next = new Date(Date.UTC(y, mo - 1, d + 1)).toISOString().slice(0, 10);
   return { start: centralToDate(dateStr, 0), end: new Date(centralToDate(next, 0).getTime() - 1000) };
+}
+
+// Bookable slots for a Central calendar date (differs by location; [] on closed days).
+export function slotsForDate(dateStr) {
+  return locationForDate(dateStr)?.slots ?? [];
 }

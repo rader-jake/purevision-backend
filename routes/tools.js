@@ -11,8 +11,10 @@ import {
   centralToDate,
   centralDayRange,
   parseCentral,
+  slotsForDate,
 } from "../services/calendar.js";
 import { cancelAllJobsForLead } from "../workers/follow-ups.js";
+import { locationForDate } from "../services/locations.js";
 import { last10 } from "../services/fire-text.js";
 import { referrals, ReferralError, REFERRAL_SHOP } from "../services/referrals.js";
 
@@ -64,6 +66,13 @@ router.post("/tools/get-availability", async (req, res) => {
   try {
     const checkDate = centralToDate(date, 12);
     const dateStr   = getCentralDateString(checkDate);
+    if (!locationForDate(dateStr)) {
+      return res.json({
+        response:        "We're closed January 1 to 3 while we move to our new Houston location. Appointments there start January 4.",
+        available_slots: [],
+        date:            dateStr,
+      });
+    }
     const { start: dayStart, end: dayEnd } = centralDayRange(dateStr);
     const response = await gcal.events.list({
       calendarId:   process.env.GOOGLE_CALENDAR_ID,
@@ -77,7 +86,7 @@ router.post("/tools/get-availability", async (req, res) => {
       const start = new Date(event.start.dateTime || event.start.date);
       return getCentralHour(start);
     });
-    const availableSlots = APPOINTMENT_SLOTS.filter(slot => !bookedHours.includes(slot.hour));
+    const availableSlots = slotsForDate(dateStr).filter(slot => !bookedHours.includes(slot.hour));
     const friendlyDate = checkDate.toLocaleDateString("en-US", {
       weekday: "long", month: "long", day: "numeric", timeZone: "America/Chicago",
     });
@@ -97,9 +106,10 @@ router.post("/tools/get-availability", async (req, res) => {
     });
   } catch (err) {
     console.error("[Availability Tool] Error:", err.message);
+    const labels = slotsForDate(date).map(s => s.label);
     return res.json({
-      response:        "We have 9AM, 12PM, and 3PM available. Which works best for you?",
-      available_slots: ["9AM", "12PM", "3PM"],
+      response:        labels.length ? `We have ${labels.slice(0, 3).join(", ")} available. Which works best for you?` : "Let me double-check that day and get right back to you.",
+      available_slots: labels.slice(0, 3),
     });
   }
 });

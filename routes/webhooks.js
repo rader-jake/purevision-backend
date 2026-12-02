@@ -5,6 +5,7 @@ import { sendSMS, sendSMSWithPhoto, handleOwnerPingTag, isDemoNumber, DEMO_SHOP_
 import { photoMap } from "../services/photo-map.js";
 import { scheduleFollowUpJobs, scheduleColdNudgeJobs, cancelAllJobsForLead } from "../workers/follow-ups.js";
 import { bookGoogleCalendarEvent, parseCentral } from "../services/calendar.js";
+import { locationForDate } from "../services/locations.js";
 import { sendMetaDepositPurchase } from "../services/meta.js";
 import { runSMSAgent } from "../agents/sms-agent.js";
 import { SPLIT_TAG } from "../agents/prompts/index.js";
@@ -131,7 +132,7 @@ router.post("/webhooks/square", async (req, res) => {
         weekday: "long", month: "long", day: "numeric",
         hour: "numeric", minute: "2-digit", timeZone: "America/Chicago",
       });
-      confirmMsg = `Hey ${lead.lead_name}! Your deposit is confirmed and your appointment is locked in for ${friendlyTime}. See you at 33619 Falcon Spring Street, Hockley TX 77447!`;
+      confirmMsg = `Hey ${lead.lead_name}! Your deposit is confirmed and your appointment is locked in for ${friendlyTime}. See you at ${(locationForDate(String(lead.booked_at).slice(0, 10)) ?? locationForDate('2026-12-01')).address.replace(', TX', ' TX')}!`;
     } else {
       confirmMsg = `Hey ${lead.lead_name}! Your deposit is confirmed — we'll text you shortly to lock in your appointment time. See you soon at Pure Vision Tints!`;
     }
