@@ -132,7 +132,7 @@ router.post("/webhooks/square", async (req, res) => {
         weekday: "long", month: "long", day: "numeric",
         hour: "numeric", minute: "2-digit", timeZone: "America/Chicago",
       });
-      confirmMsg = `Hey ${lead.lead_name}! Your deposit is confirmed and your appointment is locked in for ${friendlyTime}. See you at ${(locationForDate(String(lead.booked_at).slice(0, 10)) ?? locationForDate('2026-12-01')).address.replace(', TX', ' TX')}!`;
+      confirmMsg = `Hey ${lead.lead_name}! Your deposit is confirmed and your appointment is locked in for ${friendlyTime}. See you at ${locationForDate(String(lead.booked_at).slice(0, 10)).address.replace(', TX', ' TX')}!`;
     } else {
       confirmMsg = `Hey ${lead.lead_name}! Your deposit is confirmed — we'll text you shortly to lock in your appointment time. See you soon at Pure Vision Tints!`;
     }
