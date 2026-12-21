@@ -7,7 +7,7 @@ export const referrals = createReferralService(db);
 
 /** Where a customer's personal link points. */
 export function referralLink(code) {
-  const base = process.env.REFERRAL_BOOKING_URL || "https://purevision-booking.vercel.app/referral-booking";
+  const base = process.env.REFERRAL_BOOKING_URL || "https://www.purevisionhtx.com/referral-booking";
   return `${base}?ref=${encodeURIComponent(code)}`;
 }
 

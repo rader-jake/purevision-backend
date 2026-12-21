@@ -309,7 +309,7 @@ describe("staff endpoints", () => {
     assert.equal(o.body.top_referrers[0].name, "Rita Referrer");
     const c = await staff("/admin/referrals/customer", { phone: "(713) 555-0100" });
     assert.equal(c.body.code, CODE);
-    assert.equal(c.body.link, `https://purevision-booking.vercel.app/referral-booking?ref=${CODE}`);
+    assert.equal(c.body.link, `https://www.purevisionhtx.com/referral-booking?ref=${CODE}`);
     assert.ok(c.body.made.length >= 1);
   });
 
