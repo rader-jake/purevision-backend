@@ -4,6 +4,7 @@ import { db } from "../db/connection.js";
 import { cancelAllJobsForLead } from "../workers/follow-ups.js";
 import { referrals, ReferralError, REFERRAL_SHOP as SHOP, referralLink } from "../services/referrals.js";
 import { phoneKey } from "../services/referral-core.js";
+import { appointments } from "../services/appointments.js";
 
 const router = express.Router();
 
@@ -193,6 +194,14 @@ router.post("/admin/complete-appointment", staffOnly, (req, res) => {
     cancelAllJobsForLead(lead.id);
     const result = referrals.markCompleted({ shopId: SHOP, leadId: lead.id, phone: lead.lead_phone, revenueCents: cents });
     const code = referrals.ensureCode(SHOP, lead.lead_phone, lead.lead_name); // they're a customer now
+    // Also close out their appointment on the schedule (if they have one) so the grid shows it as done.
+    try {
+      const appt = db.prepare(`
+        SELECT id FROM appointments WHERE lead_id = ? AND kind = 'appointment' AND status IN ('scheduled', 'confirmed')
+        ORDER BY ABS(julianday(starts_at) - julianday('now')) LIMIT 1
+      `).get(lead.id);
+      if (appt) appointments.complete(appt.id, { amountCents: cents });
+    } catch (e) { console.error("[Appointments] couldn't mark the appointment completed:", e.message); }
     res.json({ success: true, referral: result.referral ?? null, referral_counted: !!result.changed, code: code?.code ?? null });
   } catch (e) {
     console.error("[Referral] complete failed:", e.message);

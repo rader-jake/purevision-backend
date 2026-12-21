@@ -44,7 +44,7 @@ gcal.events.delete = async () => ({});
 const { referrals } = await import("../services/referrals.js");
 const app = express();
 app.use(express.json());
-for (const m of ["tools", "admin", "referrals", "webhooks"]) app.use((await import(`../routes/${m}.js`)).default);
+for (const m of ["tools", "admin", "referrals", "appointments", "webhooks"]) app.use((await import(`../routes/${m}.js`)).default);
 const server = http.createServer(app);
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${server.address().port}`;

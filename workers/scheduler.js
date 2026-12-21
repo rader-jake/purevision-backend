@@ -4,6 +4,7 @@ import { photoMap } from "../services/photo-map.js";
 import { isWithinSendingWindow, minutesUntil8AM } from "../services/calendar.js";
 import { buildFollowUpMessage, followUpsAllowed } from "./follow-ups.js";
 import { SHOP_CONFIGS } from "../config/shops.js";
+import { appointments } from "../services/appointments.js";
 
 // ─── BACKGROUND JOB WORKER ───────────────────────────────────────────────────
 export async function processScheduledJobs() {
@@ -159,5 +160,7 @@ export async function processScheduledJobs() {
 export function startScheduler() {
   // Run worker every minute (the ~3-minute deposit nudge needs finer timing than 5 minutes)
   setInterval(processScheduledJobs, 60 * 1000);
+  // Appointment texts (confirmations, reminders) and any Google Calendar syncs that need another try.
+  setInterval(() => appointments.processDue().catch(e => console.error("[Worker] Appointment texts failed:", e.message)), 60 * 1000);
   console.log('[Worker] Background job processor started — runs every minute');
 }

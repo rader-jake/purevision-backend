@@ -1,5 +1,6 @@
 import { db } from "./connection.js";
 import { ensureReferralSchema } from "./referral-schema.js";
+import { ensureAppointmentSchema } from "./appointment-schema.js";
 
 // ─── DATABASE SETUP ───────────────────────────────────────────────────────────
 db.exec(`
@@ -205,6 +206,9 @@ for (const col of ["sms_consent INTEGER DEFAULT 0", "sms_consent_at TEXT", "sms_
 
 // ─── REFERRALS ────────────────────────────────────────────────────────────────
 ensureReferralSchema(db);
+
+// ─── APPOINTMENTS ─────────────────────────────────────────────────────────────
+ensureAppointmentSchema(db);
 
 // When the service was finished and what the customer paid in total (deposit included, after discounts).
 for (const col of ["completed_at TEXT", "final_paid_cents INTEGER"]) {

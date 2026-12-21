@@ -1,5 +1,6 @@
 import { google } from "googleapis";
 import { locationForDate } from "./locations.js";
+import { zonedToDate } from "./tz.js";
 // ─── GOOGLE CALENDAR CLIENT ───────────────────────────────────────────────────
 export const googleAuth = new google.auth.JWT({
   email:  process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
@@ -84,18 +85,7 @@ export async function bookGoogleCalendarEvent(lead) {
 // hardcode "-05:00" (CDT), which is an hour off once DST ends — use this for
 // anything new.
 export function centralToDate(dateStr, hour = 0) {
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const wanted = Date.UTC(y, m - 1, d, hour);
-  let guess = wanted;
-  for (let i = 0; i < 2; i++) {
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: "America/Chicago", hourCycle: "h23",
-      year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
-    }).formatToParts(new Date(guess)).reduce((o, p) => (o[p.type] = Number(p.value), o), {});
-    const shown = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
-    guess += wanted - shown;
-  }
-  return new Date(guess);
+  return zonedToDate(dateStr, hour, "America/Chicago");
 }
 
 // ─── APPOINTMENT DESCRIPTION FORMAT ───────────────────────────────────────────

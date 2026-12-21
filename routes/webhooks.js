@@ -4,7 +4,8 @@ import { SHOP_CONFIGS, getShopdeskIndustryLabel } from "../config/shops.js";
 import { sendSMS, sendSMSWithPhoto, handleOwnerPingTag, isDemoNumber, DEMO_SHOP_ID } from "../services/sms.js";
 import { photoMap } from "../services/photo-map.js";
 import { scheduleFollowUpJobs, scheduleColdNudgeJobs, cancelAllJobsForLead } from "../workers/follow-ups.js";
-import { bookGoogleCalendarEvent, parseCentral } from "../services/calendar.js";
+import { parseCentral } from "../services/calendar.js";
+import { appointments, SchedulingError, splitDateTime } from "../services/appointments.js";
 import { locationForDate } from "../services/locations.js";
 import { sendMetaDepositPurchase } from "../services/meta.js";
 import { runSMSAgent } from "../agents/sms-agent.js";
@@ -90,30 +91,43 @@ router.post("/webhooks/square", async (req, res) => {
       return res.status(200).json({ ok: true });
     }
 
-    // Book the calendar appointment now that payment is confirmed. Leads booked
-    // through the AI-conversation flow already have booked_at set at this point
-    // (they book before the deposit) — only book here if there's a pending
-    // booking-page time still waiting on payment.
+    // Put the appointment on the schedule now that payment is confirmed. Leads booked through the
+    // AI conversation already have one (they book before the deposit), so that one is just confirmed;
+    // booking-page leads have a pending time that becomes a real appointment here.
     let calendarFailed = false;
-    if (!lead.booked_at && lead.pending_appointment_time) {
-      try {
-        await bookGoogleCalendarEvent({
-          lead_name:    lead.lead_name,
-          lead_phone:   lead.lead_phone,
-          lead_vehicle: lead.lead_vehicle,
+    try {
+      const upcoming = db.prepare(`
+        SELECT id FROM appointments WHERE lead_id = ? AND kind = 'appointment' AND status IN ('scheduled', 'confirmed') ORDER BY starts_at DESC LIMIT 1
+      `).get(lead.id);
+      const when = splitDateTime(lead.pending_appointment_time);
+      if (upcoming) {
+        appointments.confirm(upcoming.id, { source: "deposit paid" });
+      } else if (when) {
+        const bookIt = (force) => appointments.book({
+          shopId: lead.shop_id, leadId: lead.id, date: when.date, startTime: when.startTime,
+          vehicle: lead.lead_vehicle,
           // Referred customers: flag the discount right on the calendar event so it's seen at the shop.
-          lead_special: lead.lead_special + referralNote(lead),
-          booked_at:    lead.pending_appointment_time,
+          service: lead.lead_special + referralNote(lead),
+          status: "confirmed", source: "booking_page", notify: "none", force, allowPast: true,
         });
-        db.prepare(`UPDATE leads SET booked_at = ? WHERE id = ?`)
-          .run(lead.pending_appointment_time, lead.id);
-        lead.booked_at = lead.pending_appointment_time; // so the message below picks it up
-      } catch (err) {
-        calendarFailed = true;
-        console.error(`[Square Webhook] Calendar booking FAILED after payment for lead ${lead.id} (${lead.lead_name}):`, err.message);
-        if (process.env.JAKE_PHONE) {
-          await sendSMS(process.env.JAKE_PHONE, `⚠️ ${lead.lead_name} (${lead.lead_phone}) paid their $20 deposit but the calendar booking failed for ${lead.pending_appointment_time}. Add it manually — customer already paid.`);
+        let booked;
+        try {
+          booked = await bookIt(false);
+        } catch (e) {
+          if (!(e instanceof SchedulingError) || e.code !== "slot_full") throw e;
+          // They already paid, so they keep the time; staff need to know the slot went over capacity.
+          booked = await bookIt(true);
+          if (process.env.JAKE_PHONE) {
+            await sendSMS(process.env.JAKE_PHONE, `⚠️ ${lead.lead_name} paid their deposit for ${lead.pending_appointment_time}, but that slot was already full. It's booked anyway (over capacity). Check the schedule.`);
+          }
         }
+        lead.booked_at = `${booked.appointment.date} ${booked.appointment.start_time}`; // so the message below picks it up
+      }
+    } catch (err) {
+      calendarFailed = true;
+      console.error(`[Square Webhook] Booking FAILED after payment for lead ${lead.id} (${lead.lead_name}):`, err.message);
+      if (process.env.JAKE_PHONE) {
+        await sendSMS(process.env.JAKE_PHONE, `⚠️ ${lead.lead_name} (${lead.lead_phone}) paid their $20 deposit but the booking failed for ${lead.pending_appointment_time}. Add it manually — customer already paid.`);
       }
     }
 
@@ -760,6 +774,15 @@ async function handleInboundText({ from, to, content, contactName: providedName 
       db.prepare(`UPDATE leads SET call_status = 'dead' WHERE id = ?`).run(lead.id);
       cancelAllJobsForLead(lead.id);
       lead = { ...lead, call_status: 'dead' };
+    }
+
+    // A plain "C" / "yes" answering one of our appointment reminders confirms the appointment (and
+    // doesn't need the AI). Works in manual mode too, since it's just acknowledging a reminder.
+    if (await appointments.handleConfirmReply(lead, content).catch(e => { console.error('[SMS] Confirm reply failed:', e.message); return false; })) {
+      db.prepare(`INSERT INTO sms_messages (lead_id, direction, body) VALUES (?, ?, ?)`)
+        .run(lead.id, 'inbound', content);
+      console.log(`[SMS] ${lead.lead_name} confirmed their appointment by text`);
+      return;
     }
 
     // If manual mode is on, just store the inbound message — don't AI respond

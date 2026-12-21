@@ -4,15 +4,15 @@ import { sendSMS, sendSMSWithPhoto } from "../services/sms.js";
 import { createDepositLink } from "../services/square.js";
 import {
   gcal,
-  APPOINTMENT_SLOTS,
   getCentralDateString,
   getCentralHour,
-  bookGoogleCalendarEvent,
   centralToDate,
   centralDayRange,
   parseCentral,
-  slotsForDate,
 } from "../services/calendar.js";
+import { appointments, SchedulingError, APPT_SHOP, splitDateTime } from "../services/appointments.js";
+import { schedulingFor } from "../config/scheduling.js";
+import { zonedDateTime } from "../services/tz.js";
 import { cancelAllJobsForLead } from "../workers/follow-ups.js";
 import { last10 } from "../services/fire-text.js";
 import { referrals, ReferralError, REFERRAL_SHOP } from "../services/referrals.js";
@@ -52,38 +52,27 @@ export function findLeadForTool(args) {
 }
 
 // ─── ROUTE: GET AVAILABILITY ──────────────────────────────────────────────────
+// Reads our own schedule (appointments table): a slot is offered while it has room (2 per slot for
+// Pure Vision) and hasn't started yet. Blocks count as full.
 router.post("/tools/get-availability", async (req, res) => {
   const raw  = req.body;
   const args = raw.args || raw;
   const date = args.date;
+  const tomorrow = getCentralDateString(new Date(Date.now() + 24 * 3600 * 1000));
   if (!date) {
+    const open = appointments.availability(APPT_SHOP, tomorrow).slots.filter(s => s.available).map(s => s.label);
     return res.json({
-      response:        "We have 9AM, 12PM, and 3PM available tomorrow. Which works best for you?",
-      available_slots: ["9AM", "12PM", "3PM"],
+      response:        open.length ? `We have ${open.slice(0, 3).join(", ")} available tomorrow. Which works best for you?` : "Which day were you thinking? I'll check what's open.",
+      available_slots: open.slice(0, 3),
     });
   }
   try {
     const checkDate = centralToDate(date, 12);
     const dateStr   = getCentralDateString(checkDate);
-    const { start: dayStart, end: dayEnd } = centralDayRange(dateStr);
-    const response = await gcal.events.list({
-      calendarId:   process.env.GOOGLE_CALENDAR_ID,
-      timeMin:      dayStart.toISOString(),
-      timeMax:      dayEnd.toISOString(),
-      singleEvents: true,
-      orderBy:      "startTime",
-    });
-    const existingEvents = response.data.items || [];
-    const bookedHours = existingEvents.map(event => {
-      const start = new Date(event.start.dateTime || event.start.date);
-      return getCentralHour(start);
-    });
-    // Appointments are 2-hour windows. A slot is taken if an event starts within 2 hours of it, which also
-    // covers appointments booked at the old Hockley times (9AM, 11AM, 1PM...) that fall between today's slots.
-    const availableSlots = slotsForDate(dateStr).filter(slot => !bookedHours.some(h => Math.abs(h - slot.hour) < 2));
     const friendlyDate = checkDate.toLocaleDateString("en-US", {
       weekday: "long", month: "long", day: "numeric", timeZone: "America/Chicago",
     });
+    const availableSlots = appointments.availability(APPT_SHOP, dateStr).slots.filter(s => s.available);
     if (availableSlots.length === 0) {
       return res.json({
         response:        `Unfortunately we're fully booked on ${friendlyDate}. Would you like me to check another day?`,
@@ -100,10 +89,10 @@ router.post("/tools/get-availability", async (req, res) => {
     });
   } catch (err) {
     console.error("[Availability Tool] Error:", err.message);
-    const labels = slotsForDate(date).map(s => s.label);
+    // Never guess: if we can't read the schedule, don't offer times we can't vouch for.
     return res.json({
-      response:        labels.length ? `We have ${labels.slice(0, 3).join(", ")} available. Which works best for you?` : "Let me double-check that day and get right back to you.",
-      available_slots: labels.slice(0, 3),
+      response:        "Let me double-check that day and get right back to you.",
+      available_slots: [],
     });
   }
 });
@@ -170,18 +159,15 @@ router.post('/tools/get-epoxy-availability', async (req, res) => {
 });
 
 // ─── ROUTE: BOOK APPOINTMENT DIRECTLY ────────────────────────────────────────
+// Used by the AI. Goes through the scheduling service, so a customer who already has an appointment
+// is MOVED rather than double-booked, and a full slot is refused instead of silently overbooked.
 router.post("/tools/book-appointment", async (req, res) => {
   console.log("\n[Book Tool] Called with:", JSON.stringify(req.body, null, 2));
 
   const raw              = req.body;
   const args             = raw.args || raw;
-  const lead_name        = args.lead_name;
-  const lead_phone       = args.lead_phone;
-  const lead_vehicle     = args.lead_vehicle;
-  const lead_special     = args.lead_special;
-  const appointment_time = args.appointment_time;
-
-  if (!appointment_time) {
+  const when = splitDateTime(args.appointment_time);
+  if (!when) {
     return res.json({
       response: "I wasn't able to lock in that time. Can you confirm the day and time again?",
       success: false,
@@ -190,38 +176,67 @@ router.post("/tools/book-appointment", async (req, res) => {
 
   try {
     const lead = findLeadForTool(args);
-    if (lead) {
-      db.prepare(`UPDATE leads SET booked_at = ?, call_status = 'booked' WHERE id = ?`).run(appointment_time, lead.id);
-      // Cancel any pending follow-up jobs for this lead
-      db.prepare(`UPDATE scheduled_jobs SET status = 'cancelled' WHERE lead_id = ? AND status = 'pending'`)
-        .run(lead.id);
-    }
+    const result = await appointments.book({
+      shopId:     lead?.shop_id || APPT_SHOP,
+      leadId:     lead?.id,
+      customerName:  args.lead_name,
+      customerPhone: args.lead_phone,
+      date:       when.date,
+      startTime:  when.startTime,
+      vehicle:    args.lead_vehicle,
+      service:    args.lead_special || lead?.lead_special || "Ceramic Special",
+      source:     "ai",
+      notify:     "none", // the AI confirms in the conversation itself
+    });
 
-    const leadObj = {
-      lead_name:    lead_name    || "Customer",
-      lead_phone:   lead_phone   || "",
-      lead_vehicle: lead_vehicle || "your vehicle",
-      lead_special: lead_special || "Ceramic Special",
-      booked_at:    appointment_time,
-    };
-
-    await bookGoogleCalendarEvent(leadObj);
-
-    const date = parseCentral(appointment_time);
-    const friendlyTime = date.toLocaleString("en-US", {
+    const appt = result.appointment;
+    const friendlyTime = zonedDateTime(appt.date, appt.start_time, schedulingFor(appt.shop_id).timezone).toLocaleString("en-US", {
       weekday: "long", month: "long", day: "numeric",
-      hour: "numeric", minute: "2-digit", timeZone: "America/Chicago",
+      hour: "numeric", minute: "2-digit", timeZone: schedulingFor(appt.shop_id).timezone,
     });
     return res.json({
-      response: `You're officially locked in for ${friendlyTime}! We look forward to taking care of your ${lead_vehicle || "vehicle"}.`,
+      success: true,
+      response: result.rescheduled
+        ? `Done, I moved your appointment to ${friendlyTime}.`
+        : `You're officially locked in for ${friendlyTime}! We look forward to taking care of your ${args.lead_vehicle || "vehicle"}.`,
     });
 
   } catch (err) {
-    console.error("[Book Tool] Error:", err.message);
+    if (err instanceof SchedulingError) {
+      console.warn(`[Book Tool] Refused (${err.code}): ${err.message}`);
+      return res.json({
+        success: false,
+        response: err.code === "slot_full"
+          ? "That time just got taken. Please call get_availability again for that day and offer the customer the times that are still open."
+          : err.code === "past"
+            ? "That time has already passed. Ask the customer for another day or time."
+            : "I couldn't book that time. Confirm the day and time with the customer and try again.",
+      });
+    }
+    // Don't tell the customer they're booked when we couldn't save it.
+    console.error("[Book Tool] Error:", err);
     return res.json({
-      response: `You're confirmed for ${appointment_time}. We look forward to seeing you!`,
-      success: true,
+      success: false,
+      response: "Something went wrong saving that booking. Tell the customer you're double-checking and that Jordy will confirm shortly. Do NOT say they are booked.",
     });
+  }
+});
+
+// ─── ROUTE: CANCEL APPOINTMENT (the AI, when the customer clearly asks to cancel) ────
+router.post("/tools/cancel-appointment", async (req, res) => {
+  const args = req.body.args || req.body;
+  try {
+    const lead = findLeadForTool(args);
+    const upcoming = lead && db.prepare(`
+      SELECT id FROM appointments WHERE lead_id = ? AND kind = 'appointment' AND status IN ('scheduled', 'confirmed') AND starts_at >= ?
+      ORDER BY starts_at LIMIT 1
+    `).get(lead.id, new Date(Date.now() - 3 * 3600 * 1000).toISOString());
+    if (!upcoming) return res.json({ success: false, response: "There's no upcoming appointment on file for this customer, so nothing was cancelled. Don't tell them it was cancelled; ask which appointment they mean." });
+    await appointments.cancel(upcoming.id, { reason: "cancelled by customer (text)", notify: "none" });
+    return res.json({ success: true, response: "Their appointment is cancelled and their reminders are off. Let them know, and that they're welcome to rebook anytime." });
+  } catch (err) {
+    console.error("[Cancel Tool] Error:", err);
+    return res.json({ success: false, response: "Something went wrong cancelling it. Tell the customer Jordy will take care of it shortly. Do NOT say it's cancelled." });
   }
 });
 

@@ -104,6 +104,17 @@ export function getSMSTools(lead) {
         }
       },
       {
+        name: "cancel_appointment",
+        description: "Cancel the customer's upcoming appointment. Only use this after they have clearly said they want to cancel (not just move it to another time; moving is done with book_appointment).",
+        input_schema: {
+          type: "object",
+          properties: {
+            lead_phone: { type: "string" },
+          },
+          required: ["lead_phone"]
+        }
+      },
+      {
         name: "schedule_followup",
         description: "Schedule a custom follow-up text to be sent at a specific future time, for when the lead asks to be followed up with later (e.g. 'text me next week', 'check back in a few days')",
         input_schema: {
@@ -188,6 +199,7 @@ export async function runSMSAgent(messages, lead) {
         'book_estimate':          'book-estimate',
         'send_deposit':           'send-deposit',
         'check_deposit_status':   'check-deposit-status',
+        'cancel_appointment':     'cancel-appointment',
         'schedule_followup':      'schedule-followup',
       };
 
