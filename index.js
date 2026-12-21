@@ -22,7 +22,7 @@ app.use('/admin/send-photo', express.json({ limit: '8mb' }));
 app.use(express.json());
 
 app.use(cors({
-  origin: ["https://shopdesk.ai", "https://www.shopdesk.ai", "http://localhost:3000", "https://purevision-booking.vercel.app", "https://shopdesk-dasboard.vercel.app", "null"],
+  origin: ["https://shopdesk.ai", "https://www.shopdesk.ai", "http://localhost:3000", "https://purevision-booking.vercel.app", "https://purevisionhtx.com", "https://www.purevisionhtx.com", "https://shopdesk-dasboard.vercel.app", "null"],
   methods: ["GET", "POST", "PATCH", "DELETE"],
 }));
 
