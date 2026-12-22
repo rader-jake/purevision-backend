@@ -1,6 +1,7 @@
 import { db } from "./connection.js";
 import { ensureReferralSchema } from "./referral-schema.js";
 import { ensureAppointmentSchema } from "./appointment-schema.js";
+import { ensureDeliverySchema } from "./delivery-schema.js";
 
 // ─── DATABASE SETUP ───────────────────────────────────────────────────────────
 db.exec(`
@@ -209,6 +210,9 @@ ensureReferralSchema(db);
 
 // ─── APPOINTMENTS ─────────────────────────────────────────────────────────────
 ensureAppointmentSchema(db);
+
+// ─── TEXT DELIVERY TRACKING ───────────────────────────────────────────────────
+ensureDeliverySchema(db);
 
 // When the service was finished and what the customer paid in total (deposit included, after discounts).
 for (const col of ["completed_at TEXT", "final_paid_cents INTEGER"]) {

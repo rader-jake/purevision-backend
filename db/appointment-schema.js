@@ -1,7 +1,10 @@
 // Appointments are the source of truth for the schedule. Google Calendar is a mirror (gcal_* columns)
 // so Jordy still sees everything on his phone, but nothing depends on Google being reachable.
 
+import { ensureDeliverySchema } from "./delivery-schema.js";
+
 export function ensureAppointmentSchema(db) {
+  ensureDeliverySchema(db); // the text timeline joins each appointment text to its delivery result
   db.exec(`
     CREATE TABLE IF NOT EXISTS appointments (
       id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,6 +57,7 @@ export function ensureAppointmentSchema(db) {
       created_at     TEXT NOT NULL DEFAULT (datetime('now'))
     )
   `);
+  try { db.exec(`ALTER TABLE appointment_reminders ADD COLUMN sms_sid TEXT`); } catch { /* already exists */ }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_reminders_due ON appointment_reminders (status, send_at)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_reminders_appt ON appointment_reminders (appointment_id)`);
 

@@ -5,6 +5,7 @@
 // Nothing here is specific to one business: rules come from config/scheduling.js (slots, capacity,
 // duration, reminder ladder, wording). Dependencies (database, clock, SMS sender, calendar mirror) are
 // injected, which keeps the engine testable without Twilio or Google.
+import { failureReason } from "./sms-delivery-core.js";
 import { schedulingFor } from "../config/scheduling.js";
 import { planReminders } from "./reminder-policy.js";
 import { renderMessage, REMINDER_KINDS, NOTICE_KINDS } from "./appointment-messages.js";
@@ -313,6 +314,7 @@ export function createAppointmentService({ db, now = () => new Date(), sendSMS, 
       if (lead) {
         smsId = Number(db.prepare(`INSERT INTO sms_messages (lead_id, direction, body) VALUES (?, 'outbound', ?)`).run(lead.id, body).lastInsertRowid);
       }
+      if (result?.data?.sid) db.prepare(`UPDATE appointment_reminders SET sms_sid = ? WHERE id = ?`).run(result.data.sid, rowId);
       return finish("sent", null, { body, smsId, sentAt: iso(t) });
     } catch (e) {
       console.error(`[Appointments] Text #${rowId} failed:`, e.message);
@@ -330,8 +332,13 @@ export function createAppointmentService({ db, now = () => new Date(), sendSMS, 
     return deliver(Number(info.lastInsertRowid));
   }
 
+  let lastRunAt = null;
+  /** When the worker last ran, so the Today page can say whether reminders are actually going out. */
+  const workerLastRun = () => lastRunAt;
+
   /** Sends whatever is due. Called every minute by the worker. */
   async function processDue() {
+    lastRunAt = iso(nowMs());
     // A crash mid-send leaves a row "sending"; put it back (the dedupe check stops a double send).
     db.prepare(`UPDATE appointment_reminders SET status = 'pending' WHERE status = 'sending' AND claimed_at < ?`).run(iso(nowMs() - 10 * MIN));
     const due = db.prepare(`SELECT id FROM appointment_reminders WHERE status = 'pending' AND send_at <= ? ORDER BY send_at LIMIT 25`).all(iso(nowMs()));
@@ -602,7 +609,14 @@ export function createAppointmentService({ db, now = () => new Date(), sendSMS, 
       .map((e) => ({ ...e, detail: e.detail ? JSON.parse(e.detail) : null }));
   }
   function texts(id) {
-    return db.prepare(`SELECT id, kind, status, send_at, sent_at, note, body FROM appointment_reminders WHERE appointment_id = ? ORDER BY send_at, id`).all(id);
+    return db.prepare(`
+      SELECT r.id, r.kind, r.status, r.send_at, r.sent_at, r.note, r.body, d.status AS delivery_status, d.error_code, d.error_message
+      FROM appointment_reminders r LEFT JOIN sms_deliveries d ON d.sid = r.sms_sid
+      WHERE r.appointment_id = ? ORDER BY r.send_at, r.id
+    `).all(id).map(({ error_code, error_message, ...t }) => ({
+      ...t,
+      delivery_error: ["failed", "undelivered"].includes(t.delivery_status) ? failureReason(error_code, error_message) : null,
+    }));
   }
 
   // ── "Reply C to confirm" ──────────────────────────────────────────────────
@@ -671,7 +685,7 @@ export function createAppointmentService({ db, now = () => new Date(), sendSMS, 
     // reading
     availability, listRange, get, forLead, history, texts, slotUsage,
     // texts + sync
-    syncReminders, sendNotice, processDue, handleConfirmReply, retryMirrors, idle,
+    syncReminders, sendNotice, processDue, handleConfirmReply, retryMirrors, idle, workerLastRun,
     // misc
     importExternal, findLeadByPhone, slotForTime, shape, toE164,
   };

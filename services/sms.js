@@ -1,3 +1,5 @@
+import { recordDelivery, statusCallbackUrl } from './sms-delivery.js';
+
 // ─── SENDER NUMBERS ───────────────────────────────────────────────────────────
 // ShopDesk's own demos go out from the verified toll-free number; every other shop uses the main number.
 export const DEMO_SHOP_ID = 'shopdesk-demo';
@@ -23,6 +25,8 @@ export async function sendSMS(to, message, shopId) {
     params.append('To', to);
     params.append('From', from);
     params.append('Body', message);
+    const callback = statusCallbackUrl();
+    if (callback) params.append('StatusCallback', callback);
 
     const resp = await fetch(
       `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`,
@@ -40,12 +44,15 @@ export async function sendSMS(to, message, shopId) {
 
     if (data.status === 'queued' || data.sid) {
       console.log('[SMS] Sent via Twilio:', data.sid);
+      recordDelivery({ sid: data.sid, to, body: message, shopId, status: data.status });
       return { success: true, data };
     }
     console.error(`[SMS] Twilio send FAILED to ${to}:`, data.message);
+    recordDelivery({ to, body: message, shopId, status: 'failed', errorCode: data.code ?? null, errorMessage: data.message });
     return { success: false, error: data.message };
   } catch(e) {
     console.error('[SMS] Failed:', e.message);
+    recordDelivery({ to, body: message, shopId, status: 'failed', errorMessage: "Couldn't reach Twilio" });
     return { success: false, error: e.message };
   }
 }
@@ -61,6 +68,8 @@ export async function sendSMSWithPhoto(to, text, mediaUrl, shopId) {
     params.append('From', from);
     if (text) params.append('Body', text);
     params.append('MediaUrl', mediaUrl);
+    const callback = statusCallbackUrl();
+    if (callback) params.append('StatusCallback', callback);
 
     const resp = await fetch(
       `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`,
@@ -78,12 +87,15 @@ export async function sendSMSWithPhoto(to, text, mediaUrl, shopId) {
 
     if (data.sid) {
       console.log('[SMS Photo] Sent via Twilio:', data.sid);
+      recordDelivery({ sid: data.sid, to, body: text || '[Photo]', shopId, status: data.status });
       return { success: true, data };
     }
     console.error(`[SMS Photo] Twilio send FAILED to ${to}:`, data.message);
+    recordDelivery({ to, body: text || '[Photo]', shopId, status: 'failed', errorCode: data.code ?? null, errorMessage: data.message });
     return { success: false, error: data.message };
   } catch(e) {
     console.error('[SMS Photo] Failed:', e.message);
+    recordDelivery({ to, body: text || '[Photo]', shopId, status: 'failed', errorMessage: "Couldn't reach Twilio" });
     return { success: false, error: e.message };
   }
 }

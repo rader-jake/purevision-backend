@@ -2,6 +2,7 @@ import express from "express";
 import { db } from "../db/connection.js";
 import { SHOP_CONFIGS, getShopdeskIndustryLabel } from "../config/shops.js";
 import { sendSMS, sendSMSWithPhoto, handleOwnerPingTag, isDemoNumber, DEMO_SHOP_ID } from "../services/sms.js";
+import { deliveries } from "../services/sms-delivery.js";
 import { photoMap } from "../services/photo-map.js";
 import { scheduleFollowUpJobs, scheduleColdNudgeJobs, cancelAllJobsForLead } from "../workers/follow-ups.js";
 import { parseCentral } from "../services/calendar.js";
@@ -690,6 +691,21 @@ async function handleTwilioRequest(req, res) {
 }
 
 router.post('/webhook/sms/inbound', express.urlencoded({ extended: false }), handleTwilioRequest);
+
+// Twilio reports what happened to each text we sent: sent → delivered, or undelivered / failed.
+router.post('/webhook/sms/status', express.urlencoded({ extended: false }), (req, res) => {
+  if (!isValidTwilioSignature(req)) {
+    console.error('[SMS Status] Rejected — bad or missing Twilio signature');
+    return res.status(403).type('text/plain').send('Invalid signature');
+  }
+  const { MessageSid, MessageStatus, ErrorCode, To } = req.body;
+  try {
+    deliveries.applyReceipt({ sid: MessageSid, status: MessageStatus, errorCode: ErrorCode, to: To });
+  } catch (e) {
+    console.error('[SMS Status] Error:', e.message);
+  }
+  res.status(204).end();
+});
 
 // Everything that happens once we know who texted and what they said (provider-agnostic).
 async function handleInboundText({ from, to, content, contactName: providedName }) {

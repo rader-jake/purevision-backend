@@ -8,6 +8,8 @@ import { schedulingFor } from "../config/scheduling.js";
 import { appointments, SchedulingError, APPT_SHOP as SHOP, importCalendarOnce } from "../services/appointments.js";
 import { isRealDate, addDaysStr } from "../services/tz.js";
 import { referrals, safeReferral } from "../services/referrals.js";
+import { buildToday, dismissItem } from "../services/today.js";
+import { statusCallbackUrl } from "../services/sms-delivery.js";
 
 const router = express.Router();
 
@@ -73,6 +75,18 @@ router.post("/admin/appointments/for-lead", staffOnly, (req, res) => {
   const leadId = idOf(req.body.lead_id);
   if (!leadId) return res.status(400).json({ error: "lead_id required" });
   res.json({ appointments: appointments.forLead(leadId).filter((a) => a.shop_id === SHOP) });
+});
+
+// ─── TODAY PAGE ──────────────────────────────────────────────────────────────
+router.post("/admin/today", staffOnly, (req, res) => {
+  try {
+    res.json(buildToday({ db, appointments, shopId: SHOP, cfg: schedulingFor(SHOP), callbackConfigured: !!statusCallbackUrl() }));
+  } catch (e) { fail(res, e, "today"); }
+});
+
+router.post("/admin/today/dismiss", staffOnly, (req, res) => {
+  if (!dismissItem(db, SHOP, req.body.key)) return res.status(400).json({ error: "Unknown item" });
+  res.json({ success: true });
 });
 
 // ─── WRITE ───────────────────────────────────────────────────────────────────
