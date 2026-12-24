@@ -1,7 +1,7 @@
 // What the owner needs first thing: today's cars, what's waiting on a person, and whether the
 // texting / calendar / reminder machinery is actually working.
 import { failureReason } from "./sms-delivery-core.js";
-import { zonedDateTime, zonedParts, addDaysStr } from "./tz.js";
+import { zonedDateTime, zonedParts, addDaysStr, daysBetween } from "./tz.js";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
@@ -17,7 +17,7 @@ const fromSql = (s) => (s ? `${s.replace(" ", "T")}Z` : null);
 const last10 = (p) => String(p || "").replace(/\D/g, "").slice(-10);
 const named = (n) => (n && n !== "there" ? n : null);
 
-export function buildToday({ db, appointments, shopId, cfg, now = new Date(), callbackConfigured = false }) {
+export function buildToday({ db, appointments, shopId, cfg, now = new Date(), callbackConfigured = false, followUps = null }) {
   const t = now.getTime();
   const today = zonedParts(now, cfg.timezone).date;
   const tomorrow = addDaysStr(today, 1);
@@ -96,6 +96,28 @@ export function buildToday({ db, appointments, shopId, cfg, now = new Date(), ca
       body: d.body, at: d.created_at, reason: failureReason(d.error_code, d.error_message),
     }));
 
+  // ── finished jobs, for the review and referral texts (newest visit per customer) ──
+  const seen = new Set();
+  const afterJob = appointments.listRange(shopId, addDaysStr(today, -14), today)
+    .filter((a) => !a.is_block && a.status === "completed")
+    .reverse()
+    .filter((a) => {
+      const key = a.lead_id ?? `appt${a.id}`;
+      return seen.has(key) ? false : seen.add(key);
+    })
+    .map((a) => {
+      const lead = a.lead_id ? db.prepare(`SELECT lead_phone, call_status FROM leads WHERE id = ?`).get(a.lead_id) : null;
+      const days = daysBetween(a.date, today);
+      return {
+        id: a.id, lead_id: a.lead_id, name: a.customer_name, vehicle: a.vehicle, date: a.date, days_since: days,
+        windows_ok: days >= (followUps?.windowsOkAfterDays ?? 3),
+        phone: lead?.lead_phone || a.customer_phone || null,
+        opted_out: lead?.call_status === "opted_out",
+        review: appointments.lastFollowUp(a, "review"),
+        referral: appointments.lastFollowUp(a, "referral"),
+      };
+    });
+
   // ── health ──────────────────────────────────────────────────────────────
   const dayStart = zonedDateTime(today, "00:00", cfg.timezone).toISOString();
   const texts = db.prepare(`
@@ -129,6 +151,7 @@ export function buildToday({ db, appointments, shopId, cfg, now = new Date(), ca
     today: todays,
     tomorrow: on(tomorrow),
     attention: { waiting, failed_texts: failedTexts, missed_calls: missedCalls, unconfirmed, unmarked },
+    after_job: afterJob,
     health: {
       texting: { last_sent_at: lastText, receipts_configured: callbackConfigured, last_receipt_at: lastReceipt, failed_today: texts.failed },
       calendar: { unsynced },

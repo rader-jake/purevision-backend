@@ -207,3 +207,83 @@ describe("today page", () => {
     assert.ok(r.body.health.reminders);
   });
 });
+
+describe("after-the-job texts", () => {
+  // Noon Central, Thursday May 20 2027: inside texting hours.
+  const NOON = "2027-05-20T17:00:00Z";
+  async function finished(name, date = "2027-05-17") {
+    setClockForTests(NOON);
+    const lead = addLead(name);
+    const { appointment } = await appointments.book({ shopId: SHOP, leadId: lead.id, date, startTime: "10:00", allowPast: true });
+    appointments.complete(appointment.id);
+    await appointments.idle();
+    sent.length = 0;
+    return { lead, id: appointment.id };
+  }
+  const draft = (id, kind) => post("/admin/follow-ups/draft", { secret: SECRET, id, kind });
+  const send = (id, kind, body, again) => post("/admin/follow-ups/send", { secret: SECRET, id, kind, body, again });
+
+  test("from day 3 the review text says the windows can come down; before that it doesn't", async () => {
+    const old = await finished("Ola");
+    const fresh = await finished("Pam", "2027-05-19");
+    assert.match((await draft(old.id, "review")).body.body, /roll your windows down/);
+    assert.doesNotMatch((await draft(fresh.id, "review")).body.body, /roll your windows/);
+  });
+
+  test("the review text never offers a reward; the referral text carries their own link and STOP", async () => {
+    const { id } = await finished("Quin");
+    const review = (await draft(id, "review")).body.body;
+    assert.doesNotMatch(review, /raffle|\$\d|entry|entries/i);
+    const referral = (await draft(id, "referral")).body.body;
+    assert.match(referral, /referral-booking\?ref=PV/);
+    assert.match(referral, /\$20 off/);
+    assert.match(referral, /Reply STOP/);
+  });
+
+  test("sends the approved wording once, shows it on Today, and only repeats when asked to", async () => {
+    const { id, lead } = await finished("Rae");
+    const first = await send(id, "review", "Custom words from Jordy");
+    assert.equal(first.body.notice.status, "sent");
+    assert.equal(sent[0].Body, "Custom words from Jordy");
+    assert.equal(sent[0].To, lead.phone);
+
+    const dup = await send(id, "review", "Again");
+    assert.equal(dup.status, 409);
+    assert.equal(dup.body.code, "already_sent");
+    assert.equal((await send(id, "review", "Again", true)).status, 200);
+    assert.equal(sent.length, 2);
+
+    const t = buildToday({ db, appointments, shopId: SHOP, cfg: schedulingFor(SHOP), now: new Date(NOON) });
+    const row = t.after_job.find((r) => r.id === id);
+    assert.equal(row.review.status, "sent");
+    assert.equal(row.referral, null);
+    assert.equal(row.days_since, 3);
+  });
+
+  test("outside texting hours it waits for 8 AM, then goes out", async () => {
+    const { id } = await finished("Sol");
+    setClockForTests("2027-05-21T04:00:00Z"); // 11 PM Central
+    const r = await send(id, "referral", "Late night words");
+    assert.equal(r.body.notice.status, "deferred");
+    assert.equal(sent.length, 0);
+    setClockForTests("2027-05-21T13:05:00Z"); // 8:05 AM
+    await appointments.processDue();
+    assert.equal(sent[0].Body, "Late night words");
+  });
+
+  test("refuses jobs that aren't done, opted-out customers, empty text and strangers", async () => {
+    setClockForTests(NOON);
+    const lead = addLead("Ty");
+    const { appointment } = await appointments.book({ shopId: SHOP, leadId: lead.id, date: "2027-05-25", startTime: "10:00" });
+    assert.equal((await draft(appointment.id, "review")).body.code, "not_completed");
+
+    const done = await finished("Uma");
+    assert.equal((await send(done.id, "review", "   ")).status, 400);
+    assert.equal((await send(done.id, "newsletter", "hi")).status, 400);
+    db.prepare(`UPDATE leads SET call_status = 'opted_out' WHERE id = ?`).run(done.lead.id);
+    assert.equal((await send(done.id, "review", "hi")).body.code, "opted_out");
+    assert.equal((await post("/admin/follow-ups/send", { secret: "no", id: done.id, kind: "review", body: "hi" })).status, 403);
+    assert.equal(sent.length, 0);
+    await appointments.idle();
+  });
+});

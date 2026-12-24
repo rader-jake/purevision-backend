@@ -8,7 +8,7 @@
 import { failureReason } from "./sms-delivery-core.js";
 import { schedulingFor } from "../config/scheduling.js";
 import { planReminders } from "./reminder-policy.js";
-import { renderMessage, REMINDER_KINDS, NOTICE_KINDS } from "./appointment-messages.js";
+import { renderMessage, REMINDER_KINDS, NOTICE_KINDS, POST_JOB_KINDS } from "./appointment-messages.js";
 import { zonedDateTime, zonedParts, zonedToDate, addDaysStr, isRealDate, TIME_RE, minutesOf } from "./tz.js";
 
 export class SchedulingError extends Error {
@@ -274,31 +274,37 @@ export function createAppointmentService({ db, now = () => new Date(), sendSMS, 
       if (!appt) return finish("cancelled", "appointment gone");
       const cfg = schedulingFor(appt.shop_id);
       const isNotice = NOTICE_KINDS.includes(row.kind);
+      const isPostJob = POST_JOB_KINDS.includes(row.kind);
       const startMs = Date.parse(appt.starts_at);
       const t = nowMs();
 
-      if (row.kind !== "cancel" && !ACTIVE.includes(appt.status)) return finish("cancelled", `appointment is ${appt.status}`);
-      if (startMs <= t) return finish("skipped", "appointment already started");
+      if (isPostJob) {
+        if (appt.status !== "completed") return finish("cancelled", `appointment is ${appt.status}`);
+      } else {
+        if (row.kind !== "cancel" && !ACTIVE.includes(appt.status)) return finish("cancelled", `appointment is ${appt.status}`);
+        if (startMs <= t) return finish("skipped", "appointment already started");
+      }
 
       const lead = leadRow(appt.lead_id);
       const phone = lead?.lead_phone || appt.customer_phone;
       if (!phone) return finish("skipped", "no phone number");
       if (lead?.call_status === "opted_out") return finish("skipped", "customer opted out");
 
-      if (t - Date.parse(row.send_at) > (isNotice ? 24 * HOUR : 6 * HOUR)) return finish("skipped", "too late to be useful");
+      if (t - Date.parse(row.send_at) > (isNotice || isPostJob ? 24 * HOUR : 6 * HOUR)) return finish("skipped", "too late to be useful");
 
       const okAt = nextSendable(t, cfg);
       if (okAt > t) {
-        if (okAt >= startMs) return finish("skipped", "outside texting hours");
+        if (!isPostJob && okAt >= startMs) return finish("skipped", "outside texting hours");
         db.prepare(`UPDATE appointment_reminders SET status = 'pending', send_at = ? WHERE id = ?`).run(iso(okAt), rowId);
         return { status: "deferred", sendAt: iso(okAt) };
       }
 
-      const dupe = db.prepare(`SELECT id FROM appointment_reminders WHERE appointment_id = ? AND kind = ? AND status = 'sent' AND sent_at > ? AND id != ?`)
+      // (Review/referral texts are checked when queued, where staff can deliberately send one again.)
+      const dupe = !isPostJob && db.prepare(`SELECT id FROM appointment_reminders WHERE appointment_id = ? AND kind = ? AND status = 'sent' AND sent_at > ? AND id != ?`)
         .get(appt.id, row.kind, iso(t - 2 * MIN), rowId);
       if (dupe) return finish("skipped", "duplicate");
 
-      const body = renderMessage(row.kind, appt, cfg, zonedParts(new Date(t), cfg.timezone).date);
+      const body = isPostJob ? row.body : renderMessage(row.kind, appt, cfg, zonedParts(new Date(t), cfg.timezone).date);
       const result = await sendSMS(phone, body, appt.shop_id);
       if (result?.success === false) {
         const attempts = row.attempts + 1;
@@ -329,6 +335,47 @@ export function createAppointmentService({ db, now = () => new Date(), sendSMS, 
     cancelPendingTexts(appointmentId, ["confirmation", "reschedule"]); // only the latest change notice matters
     const info = db.prepare(`INSERT INTO appointment_reminders (appointment_id, shop_id, lead_id, kind, send_at) VALUES (?, ?, ?, ?, ?)`)
       .run(appointmentId, appt.shop_id, appt.lead_id, kind, iso(nowMs()));
+    return deliver(Number(info.lastInsertRowid));
+  }
+
+  // ── texts: after the job ──────────────────────────────────────────────────
+  /** The latest review/referral text to this customer (any of their visits), if one went or is going. */
+  function lastFollowUp(appt, kind) {
+    const row = db.prepare(`
+      SELECT r.status, r.send_at, r.sent_at, d.status AS delivery_status
+      FROM appointment_reminders r LEFT JOIN sms_deliveries d ON d.sid = r.sms_sid
+      WHERE r.kind = ? AND r.status IN ('pending', 'sending', 'sent') AND (r.appointment_id = ? OR r.lead_id = ?)
+      ORDER BY r.id DESC LIMIT 1
+    `).get(kind, appt.id, appt.lead_id ?? -1);
+    return row ? { status: row.status, at: row.sent_at ?? row.send_at, delivery_status: row.delivery_status } : null;
+  }
+
+  function followUpContext(appointmentId, kind) {
+    if (!POST_JOB_KINDS.includes(kind)) throw new SchedulingError("bad_text", "Unknown kind of text.");
+    const appointment = load(appointmentId);
+    if (!appointment || appointment.kind !== "appointment") throw new SchedulingError("not_found", "Appointment not found.");
+    if (appointment.status !== "completed") throw new SchedulingError("not_completed", "Mark the job completed first.");
+    const lead = leadRow(appointment.lead_id);
+    const phone = lead?.lead_phone || appointment.customer_phone;
+    if (!phone) throw new SchedulingError("no_phone", "There's no phone number for this customer.");
+    const t = nowMs();
+    const okAt = nextSendable(t, schedulingFor(appointment.shop_id));
+    return {
+      appointment, lead, phone, optedOut: lead?.call_status === "opted_out",
+      previous: lastFollowUp(appointment, kind), sendsAt: okAt > t ? iso(okAt) : null,
+    };
+  }
+
+  /** Sends (or, outside texting hours, queues) a review or referral text with the wording staff approved. */
+  async function queueFollowUp(appointmentId, kind, body, { again = false } = {}) {
+    const { appointment, optedOut, previous } = followUpContext(appointmentId, kind);
+    const text = String(body ?? "").trim();
+    if (!text || text.length > 640) throw new SchedulingError("bad_text", "Write a message of up to 640 characters.");
+    if (optedOut) throw new SchedulingError("opted_out", "This customer opted out of texts.");
+    if (previous && !again) throw new SchedulingError("already_sent", "That text already went to this customer.");
+    cancelPendingTexts(appointmentId, [kind]);
+    const info = db.prepare(`INSERT INTO appointment_reminders (appointment_id, shop_id, lead_id, kind, send_at, body) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(appointmentId, appointment.shop_id, appointment.lead_id, kind, iso(nowMs()), text);
     return deliver(Number(info.lastInsertRowid));
   }
 
@@ -685,7 +732,7 @@ export function createAppointmentService({ db, now = () => new Date(), sendSMS, 
     // reading
     availability, listRange, get, forLead, history, texts, slotUsage,
     // texts + sync
-    syncReminders, sendNotice, processDue, handleConfirmReply, retryMirrors, idle, workerLastRun,
+    syncReminders, sendNotice, processDue, followUpContext, queueFollowUp, lastFollowUp, clockNow: () => now(), handleConfirmReply, retryMirrors, idle, workerLastRun,
     // misc
     importExternal, findLeadByPhone, slotForTime, shape, toE164,
   };

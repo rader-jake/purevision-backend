@@ -10,6 +10,8 @@ import { isRealDate, addDaysStr } from "../services/tz.js";
 import { referrals, safeReferral } from "../services/referrals.js";
 import { buildToday, dismissItem } from "../services/today.js";
 import { statusCallbackUrl } from "../services/sms-delivery.js";
+import { draftFollowUp, sendFollowUp } from "../services/after-job.js";
+import { FOLLOW_UPS } from "../config/follow-ups.js";
 
 const router = express.Router();
 
@@ -26,7 +28,7 @@ const staffOnly = (req, res, next) =>
 // Turns the engine's errors into clear HTTP answers; anything unexpected is a 500 that never leaks internals.
 function fail(res, e, label) {
   if (e instanceof SchedulingError) {
-    const status = e.code === "not_found" ? 404 : ["slot_full", "amount_required", "not_active"].includes(e.code) ? 409 : 400;
+    const status = e.code === "not_found" ? 404 : ["slot_full", "amount_required", "not_active", "not_completed", "already_sent", "opted_out"].includes(e.code) ? 409 : 400;
     return res.status(status).json({
       error: e.message, code: e.code,
       ...(e.code === "slot_full" ? { can_force: true, conflicts: e.conflicts ?? [] } : {}),
@@ -80,13 +82,32 @@ router.post("/admin/appointments/for-lead", staffOnly, (req, res) => {
 // ─── TODAY PAGE ──────────────────────────────────────────────────────────────
 router.post("/admin/today", staffOnly, (req, res) => {
   try {
-    res.json(buildToday({ db, appointments, shopId: SHOP, cfg: schedulingFor(SHOP), callbackConfigured: !!statusCallbackUrl() }));
+    res.json(buildToday({ db, appointments, shopId: SHOP, cfg: schedulingFor(SHOP), callbackConfigured: !!statusCallbackUrl(), followUps: FOLLOW_UPS[SHOP] }));
   } catch (e) { fail(res, e, "today"); }
 });
 
 router.post("/admin/today/dismiss", staffOnly, (req, res) => {
   if (!dismissItem(db, SHOP, req.body.key)) return res.status(400).json({ error: "Unknown item" });
   res.json({ success: true });
+});
+
+// ─── AFTER THE JOB ───────────────────────────────────────────────────────────
+const ownAppointment = (id) => {
+  const a = appointments.get(idOf(id));
+  if (!a || a.shop_id !== SHOP) throw new SchedulingError("not_found", "Appointment not found.");
+  return a.id;
+};
+
+router.post("/admin/follow-ups/draft", staffOnly, (req, res) => {
+  try { res.json(draftFollowUp(ownAppointment(req.body.id), str(req.body.kind))); }
+  catch (e) { fail(res, e, "follow-up draft"); }
+});
+
+router.post("/admin/follow-ups/send", staffOnly, async (req, res) => {
+  try {
+    const notice = await sendFollowUp(ownAppointment(req.body.id), str(req.body.kind), str(req.body.body), { again: wantsText(req.body.again) });
+    res.json({ success: true, notice: noticeOut(notice) });
+  } catch (e) { fail(res, e, "follow-up send"); }
 });
 
 // ─── WRITE ───────────────────────────────────────────────────────────────────

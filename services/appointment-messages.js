@@ -65,3 +65,5 @@ export function renderMessage(kind, appt, cfg, today) {
 
 export const REMINDER_KINDS = ["7d", "3d", "24h", "2h"];
 export const NOTICE_KINDS = ["confirmation", "reschedule", "cancel"];
+// Sent after the job is done; their wording is stored on the row when they are queued.
+export const POST_JOB_KINDS = ["review", "referral"];
