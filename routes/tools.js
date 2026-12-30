@@ -16,6 +16,7 @@ import { zonedDateTime } from "../services/tz.js";
 import { cancelAllJobsForLead } from "../workers/follow-ups.js";
 import { last10 } from "../services/fire-text.js";
 import { referrals, ReferralError, REFERRAL_SHOP } from "../services/referrals.js";
+import { readMeta, trackCheckout, confirmationUrl } from "../services/meta-bookings.js";
 
 // Re-validates server-side and records the referral. Never throws.
 function tryApplyReferral(code, phone, leadId, source) {
@@ -359,7 +360,8 @@ router.post("/tools/send-deposit", async (req, res) => {
 // on the lead and only booked by the Square webhook once payment actually completes.
 // No SMS is sent from this route: the booking page shows the deposit_url as a button instead.
 router.post("/tools/create-deposit-link", async (req, res) => {
-  console.log("\n[Create Deposit Link Tool] Called with:", JSON.stringify(req.body, null, 2));
+  // `meta` (email, browser ids) is left out of the log.
+  console.log("\n[Create Deposit Link Tool] Called with:", JSON.stringify({ ...req.body, meta: undefined }, null, 2));
 
   const raw              = req.body;
   const args              = raw.args || raw;
@@ -369,12 +371,12 @@ router.post("/tools/create-deposit-link", async (req, res) => {
   // special/time is chosen), so refresh these here with the final selections.
   const { lead_name, lead_vehicle, lead_special } = args;
   const quote_total = Number.isFinite(Number(args.quote_total)) && Number(args.quote_total) > 0 ? Math.round(Number(args.quote_total)) : null;
-  // Ad-attribution data from the booking page, used later for the Meta Purchase event
-  const { fbp, fbc, source_url } = args;
+  const { source_url } = args;
   // Optional, unchecked-by-default checkbox on the booking page. Only people who tick it get the abandoned-deposit nudge.
   const smsConsent = args.sms_consent === true || args.sms_consent === 1 || args.sms_consent === "true" ? 1 : 0;
-  const clientIp = (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket?.remoteAddress || null;
-  const userAgent = req.headers["user-agent"] || null;
+  // Ad tracking. A page loaded before this release sends no booking id; its payment is still reported,
+  // keyed on the Square order, and it gets no confirmation-page redirect.
+  const meta = readMeta(req) ?? (source_url ? readMeta({ headers: req.headers, socket: req.socket, body: { meta: { fbp: args.fbp, fbc: args.fbc, source_url } } }) : null);
 
   if (!lead_phone || !appointment_time) {
     return res.json({
@@ -385,7 +387,7 @@ router.post("/tools/create-deposit-link", async (req, res) => {
 
   try {
     // 1. Create Square payment link via REST API (no SDK)
-    const { depositUrl, orderId } = await createDepositLink(lead_phone);
+    const { depositUrl, orderId } = await createDepositLink(lead_phone, meta?.bookingId ? { redirectUrl: confirmationUrl(meta.bookingId) } : {});
 
     // 2. Store the order ID + the requested appointment time on the lead so the
     //    Square webhook can find it and book the calendar once payment completes
@@ -394,7 +396,6 @@ router.post("/tools/create-deposit-link", async (req, res) => {
       db.prepare(`
         UPDATE leads
         SET deposit_sent = 1, square_order_id = ?, pending_appointment_time = ?,
-            meta_fbp = ?, meta_fbc = ?, meta_user_agent = ?, meta_ip = ?, meta_source_url = ?,
             lead_name = COALESCE(?, lead_name),
             lead_vehicle = COALESCE(?, lead_vehicle),
             lead_special = COALESCE(?, lead_special),
@@ -403,7 +404,7 @@ router.post("/tools/create-deposit-link", async (req, res) => {
             sms_consent_at = CASE WHEN ? = 1 THEN datetime('now') ELSE sms_consent_at END,
             sms_consent_url = CASE WHEN ? = 1 THEN ? ELSE sms_consent_url END
         WHERE id = ?
-      `).run(orderId, appointment_time, fbp || null, fbc || null, userAgent, clientIp, source_url || null,
+      `).run(orderId, appointment_time,
              lead_name || null, lead_vehicle || null, lead_special || null, quote_total,
              smsConsent, smsConsent, smsConsent, source_url || null, lead.id);
 
@@ -419,6 +420,17 @@ router.post("/tools/create-deposit-link", async (req, res) => {
       }
     } else {
       console.warn(`[Create Deposit Link Tool] No lead found for phone ${lead_phone} — deposit link created but not linked to a lead`);
+    }
+
+    // InitiateCheckout, and what the payment webhook needs for Purchase. Never holds up the link.
+    if (meta) {
+      try {
+        void trackCheckout({ ...meta, bookingId: meta.bookingId ?? orderId }, {
+          orderId, leadId: lead?.id ?? null, name: lead_name, phone: lead_phone, service: lead_special, value: quote_total,
+        });
+      } catch (e) {
+        console.error("[Meta CAPI] Could not record checkout:", e.message);
+      }
     }
 
     // Referral booking page only. Sits after everything above, wrapped so that a problem here can

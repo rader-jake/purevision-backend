@@ -19,7 +19,8 @@ app.use('/webhook/sms/inbound', express.raw({ type: 'application/json' }));
 // ─── MIDDLEWARE ───────────────────────────────────────────────────────────────
 // Photos arrive base64-encoded in the JSON body, so this route needs a bigger limit than the default.
 app.use('/admin/send-photo', express.json({ limit: '8mb' }));
-app.use(express.json());
+// Square signs the exact bytes it sends, so keep them for that one route.
+app.use(express.json({ verify: (req, _res, buf) => { if (req.path === '/webhooks/square') req.rawBody = buf.toString('utf8'); } }));
 
 app.use(cors({
   origin: ["https://shopdesk.ai", "https://www.shopdesk.ai", "http://localhost:3000", "https://purevision-booking.vercel.app", "https://purevisionhtx.com", "https://www.purevisionhtx.com", "https://shopdesk-dasboard.vercel.app", "null"],
@@ -66,6 +67,9 @@ import { importCalendarOnce } from "./services/appointments.js";
 
 import instagramRouter from "./routes/instagram.js";
 app.use(instagramRouter);
+
+import metaRouter from "./routes/meta.js";
+app.use(metaRouter);
 
 import webhooksRouter from "./routes/webhooks.js";
 app.use(webhooksRouter);

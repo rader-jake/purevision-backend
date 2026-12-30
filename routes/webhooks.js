@@ -8,7 +8,8 @@ import { scheduleFollowUpJobs, scheduleColdNudgeJobs, cancelAllJobsForLead } fro
 import { parseCentral } from "../services/calendar.js";
 import { appointments, SchedulingError, splitDateTime } from "../services/appointments.js";
 import { locationForDate } from "../services/locations.js";
-import { sendMetaDepositPurchase } from "../services/meta.js";
+import { readMeta, trackLead, sendPurchase } from "../services/meta-bookings.js";
+import { squareSignatureProblem } from "../services/square-signature.js";
 import { runSMSAgent } from "../agents/sms-agent.js";
 import { SPLIT_TAG } from "../agents/prompts/index.js";
 import { triggerRetellCall } from "./retell.js";
@@ -57,9 +58,25 @@ function referralNote(lead) {
   return ref ? ` · REFERRAL: $${(ref.discount_cents / 100).toFixed(0)} off — take it off the balance` : '';
 }
 
+// Meta "Lead" and our own UTM record for a Pure Vision website booking. Never affects the intake itself.
+function reportBookingLead(req, shopId, leadId, lead) {
+  if (shopId !== "pure-vision-tints" || req.body.source !== "booking_page") return;
+  const meta = readMeta(req);
+  if (!meta) return;
+  try {
+    void trackLead(meta, { leadId, name: lead.leadName, phone: lead.leadPhone, service: req.body.lead_special_override });
+  } catch (e) {
+    console.error("[Meta CAPI] Could not report Lead:", e.message);
+  }
+}
+
 // ─── ROUTE: SQUARE PAYMENT WEBHOOK ───────────────────────────────────────────
 router.post("/webhooks/square", async (req, res) => {
   console.log("\n[Square Webhook] Received type:", req.body.type);
+  // Logged only until SQUARE_WEBHOOK_ENFORCE=1, so a wrong setting can't block real payments.
+  const badSignature = squareSignatureProblem(req);
+  console.log(`[Square Webhook] Signature ${badSignature ? `FAILED (${badSignature})` : "OK"}`);
+  if (badSignature && process.env.SQUARE_WEBHOOK_ENFORCE === "1") return res.status(403).json({ ok: false });
   const eventType = req.body.type;
 
   if (eventType === "payment.updated" || eventType === "payment.completed") {
@@ -79,6 +96,9 @@ router.post("/webhooks/square", async (req, res) => {
       return res.status(200).json({ ok: true });
     }
 
+    // Website bookings report Purchase to Meta. Not awaited: it must never delay the confirmation.
+    sendPurchase(orderId).catch(e => console.error("[Meta CAPI] Unexpected:", e.message));
+
     const lead = db.prepare(`SELECT * FROM leads WHERE square_order_id = ?`).get(orderId);
 
     if (!lead) {
@@ -86,8 +106,11 @@ router.post("/webhooks/square", async (req, res) => {
       return res.status(200).json({ ok: true });
     }
 
-    // Dedup — skip if already confirmed (Square sends retries)
-    if (lead.deposit_paid === 1) {
+    // Square repeats these notices. Claim this order before any slow work so two arriving together
+    // can't both confirm it. Keyed on the order, so a returning customer's next deposit still counts.
+    const claim = db.prepare(`UPDATE leads SET deposit_paid = 1, paid_order_id = ? WHERE id = ? AND paid_order_id IS NOT ?`)
+      .run(orderId, lead.id, orderId);
+    if (!claim.changes) {
       console.log(`[Square Webhook] Already confirmed for lead ${lead.id} — skipping retry`);
       return res.status(200).json({ ok: true });
     }
@@ -97,10 +120,16 @@ router.post("/webhooks/square", async (req, res) => {
     // booking-page leads have a pending time that becomes a real appointment here.
     let calendarFailed = false;
     try {
+      // A returning customer still carries their last visit: never confirm or rebook a past time for them.
+      const returning = lead.deposit_paid === 1;
+      const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
       const upcoming = db.prepare(`
-        SELECT id FROM appointments WHERE lead_id = ? AND kind = 'appointment' AND status IN ('scheduled', 'confirmed') ORDER BY starts_at DESC LIMIT 1
-      `).get(lead.id);
-      const when = splitDateTime(lead.pending_appointment_time);
+        SELECT id FROM appointments WHERE lead_id = ? AND kind = 'appointment' AND status IN ('scheduled', 'confirmed') AND date >= ?
+        ORDER BY starts_at DESC LIMIT 1
+      `).get(lead.id, returning ? today : "");
+      let when = splitDateTime(lead.pending_appointment_time);
+      if (returning && when && when.date < today) when = null;
+      if (returning && !upcoming && !when) lead.booked_at = null; // so the text doesn't quote the old date
       if (upcoming) {
         appointments.confirm(upcoming.id, { source: "deposit paid" });
       } else if (when) {
@@ -132,8 +161,7 @@ router.post("/webhooks/square", async (req, res) => {
       }
     }
 
-    // Mark deposit as paid
-    db.prepare(`UPDATE leads SET deposit_paid = 1, call_status = 'confirmed' WHERE id = ?`)
+    db.prepare(`UPDATE leads SET call_status = 'confirmed' WHERE id = ?`)
       .run(lead.id);
 
     // They're a paying customer now, so they get their own permanent referral code.
@@ -158,12 +186,6 @@ router.post("/webhooks/square", async (req, res) => {
 
     // Cancel any follow-up jobs since they're confirmed
     cancelAllJobsForLead(lead.id);
-
-    // Tell Meta a real deposit was paid (booking-page leads only — they carry the ad click data).
-    // Fire-and-forget: never let this delay or break the confirmation.
-    if (lead.meta_source_url) {
-      sendMetaDepositPurchase(lead).catch(e => console.error("[Meta CAPI] Unexpected:", e.message));
-    }
 
     console.log(`[Square Webhook] Lead ${lead.id} — ${lead.lead_name} CONFIRMED! Deposit paid.`);
   } else if (eventType === "refund.created" || eventType === "refund.updated") {
@@ -555,6 +577,7 @@ router.post("/webhook/sms-only/:shopId", async (req, res) => {
     // A repeat visitor may have ticked the marketing box this time
     if (isDemoShop) recordDemoConsent(existing.id, lead.leadPhone, req.body, staffTrigger);
     console.log(`[${shopId}] Duplicate lead for ${lead.leadPhone} — skipping`);
+    reportBookingLead(req, shopId, existing.id, lead);
     return res.status(200).json({ received: true, leadId: existing.id, duplicate: true });
   }
 
@@ -566,6 +589,7 @@ router.post("/webhook/sms-only/:shopId", async (req, res) => {
   const leadId = result.lastInsertRowid;
   if (isDemoShop) recordDemoConsent(leadId, lead.leadPhone, req.body, staffTrigger);
   res.status(200).json({ received: true, leadId });
+  reportBookingLead(req, shopId, leadId, lead);
 
   // Fire leads track every number they could be reached on
   if (shopId === INTEGRITY_SHOP && normalizePhone(lead.leadPhone)) {

@@ -1,4 +1,4 @@
-export async function createDepositLink(lead_phone) {
+export async function createDepositLink(lead_phone, { redirectUrl } = {}) {
   const squareRes = await fetch(
     "https://connect.squareup.com/v2/online-checkout/payment-links",
     // "https://connect.squareupsandbox.com/v2/online-checkout/payment-links",
@@ -11,6 +11,8 @@ export async function createDepositLink(lead_phone) {
       },
       body: JSON.stringify({
         idempotency_key: `deposit-${lead_phone}-${Date.now()}`,
+        // Website bookings come back to our confirmation page after paying.
+        ...(redirectUrl ? { checkout_options: { redirect_url: redirectUrl } } : {}),
         order: {
           location_id: process.env.SQUARE_LOCATION_ID,
           line_items: [
