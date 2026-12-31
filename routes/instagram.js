@@ -1,4 +1,5 @@
 import express from "express";
+import { createMessage, replyText } from "../services/claude.js";
 
 const router = express.Router();
 
@@ -114,30 +115,14 @@ async function handleInstagramDM(senderIgsid, messageText) {
 // ─── CLAUDE AGENT FOR INSTAGRAM DMS ──────────────────────────────────────────
 async function runIGDMAgent(messages) {
   try {
-    const aiResp = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": process.env.ANTHROPIC_API_KEY,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model: "claude-sonnet-4-5",
-        max_tokens: 500,
-        system: buildIGDMSystemPrompt(),
-        messages,
-      }),
-    });
-
-    const data = await aiResp.json();
+    const data = await createMessage({ system: buildIGDMSystemPrompt(), messages });
 
     if (data.type === "error") {
       console.error("[IG DM Agent] Claude API error:", data.error?.message);
       return null;
     }
 
-    const textBlock = data.content?.find(b => b.type === "text");
-    return textBlock?.text || null;
+    return replyText(data);
 
   } catch (err) {
     console.error("[IG DM Agent] Fetch error:", err.message);

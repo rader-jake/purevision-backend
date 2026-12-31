@@ -1,4 +1,5 @@
 import { buildSMSSystemPrompt, SPLIT_TAG } from "./prompts/index.js";
+import { createMessage, replyText } from "../services/claude.js";
 
 // ─── SMS TOOLS ────────────────────────────────────────────────────────────────
 const smsTools = [
@@ -131,6 +132,12 @@ export function getSMSTools(lead) {
 }
 
 // ─── SMS AGENT LOOP ───────────────────────────────────────────────────────────
+// Anything written before a tool call may come back hidden, so the whole answer belongs in the final reply.
+const TOOL_REPLY_RULE = `
+
+USING TOOLS
+- When you use a tool, don't write anything to the customer first. Only the reply you write after the tool result is sure to reach them, so answer everything they asked there.`;
+
 function sanitizeMessages(messages) {
   const cleaned = [];
   for (let i = 0; i < messages.length; i++) {
@@ -160,28 +167,14 @@ export async function runSMSAgent(messages, lead) {
   // Text Claude writes alongside a tool call ("No problem — the deposit locks the price…") is
   // part of the answer, so keep it and send it ahead of the final text as its own text message.
   const leadInText = [];
+  // Built once: the API rejects a tool loop if the system prompt changes partway through.
+  const system = buildSMSSystemPrompt(lead) + (tools.length > 0 ? TOOL_REPLY_RULE : '');
 
   while (true) {
-    const requestBody = {
-      model: 'claude-sonnet-4-5',
-      max_tokens: 300,
-      temperature: 0.8,
-      system: buildSMSSystemPrompt(lead),
-      messages: currentMessages
-    };
+    const requestBody = { system, messages: currentMessages };
     if (tools.length > 0) requestBody.tools = tools;
 
-    const aiResp = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': process.env.ANTHROPIC_API_KEY,
-        'anthropic-version': '2023-06-01'
-      },
-      body: JSON.stringify(requestBody)
-    });
-
-    const aiData = await aiResp.json();
+    const aiData = await createMessage(requestBody);
     console.log('[SMS Agent] Claude response:', JSON.stringify(aiData, null, 2));
 
     if (aiData.type === 'error') {
@@ -254,8 +247,9 @@ export async function runSMSAgent(messages, lead) {
       continue;
     }
 
-    const textBlock = content.find(b => b.type === 'text');
-    const parts = [...leadInText, textBlock?.text?.trim()].filter(Boolean);
+    if (stop_reason === 'refusal' || stop_reason === 'max_tokens') return replyText(aiData);
+
+    const parts = [...leadInText, replyText(aiData)].filter(Boolean);
     return parts.length ? parts.join(`\n${SPLIT_TAG}\n`) : null;
   }
 }

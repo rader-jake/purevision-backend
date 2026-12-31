@@ -1,6 +1,7 @@
 import express from "express";
 import { google } from "googleapis";
 import { db } from "../db/connection.js";
+import { createMessage, replyText } from '../services/claude.js';
 
 const router = express.Router();
 
@@ -239,23 +240,12 @@ router.post('/chat', async (req, res) => {
     return res.status(400).json({ error: 'Messages required' });
   }
   try {
-    const aiResp = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': process.env.ANTHROPIC_API_KEY,
-        'anthropic-version': '2023-06-01'
-      },
-      body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
-        max_tokens: 300,
-        system: `You are ShopDesk AI, a sales assistant on the ShopDesk.ai website. ShopDesk is a hyper-specialized AI agent built exclusively for service businesses. It manages lead flow, follows up automatically via SMS and calling, books appointments, and keeps pipelines moving. Keep every reply SHORT — 2-4 sentences max. Never mention Claude, Anthropic, or any underlying AI platform. Pricing: Starter $297/month, Growth $497/month, Multi-location $797/month. All include dedicated specialist and money-back guarantee. Industries: tint, auto detail, epoxy, home services, HVAC, med spas, cleaning, power washing. If they want to sign up, ask for their name and number and tell them Jake will reach out.`,
-        messages
-      })
+    const data = await createMessage({
+      system: `You are ShopDesk AI, a sales assistant on the ShopDesk.ai website. ShopDesk is a hyper-specialized AI agent built exclusively for service businesses. It manages lead flow, follows up automatically via SMS and calling, books appointments, and keeps pipelines moving. Keep every reply SHORT — 2-4 sentences max. Never mention Claude, Anthropic, or any underlying AI platform. Pricing: Starter $297/month, Growth $497/month, Multi-location $797/month. All include dedicated specialist and money-back guarantee. Industries: tint, auto detail, epoxy, home services, HVAC, med spas, cleaning, power washing. If they want to sign up, ask for their name and number and tell them Jake will reach out.`,
+      messages
     });
-    const data = await aiResp.json();
     if (data.type === 'error') return res.status(500).json({ error: data.error?.message });
-    res.json({ reply: data.content?.[0]?.text });
+    res.json({ reply: replyText(data) ?? undefined });
   } catch(e) {
     res.status(500).json({ error: e.message });
   }
