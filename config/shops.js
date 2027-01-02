@@ -3,7 +3,6 @@ export const SHOP_CONFIGS = {
     shopId:        "pure-vision-tints",
     shopName:      "Pure Vision Tints",
     smsOnly:       true,
-    webhookSecret: process.env.GHL_WEBHOOK_SECRET,
     retellAgentId: process.env.RETELL_AGENT_ID,
     fieldMapping: {
       leadName:    "first_name",

@@ -17,6 +17,7 @@ import { cancelAllJobsForLead } from "../workers/follow-ups.js";
 import { last10 } from "../services/fire-text.js";
 import { referrals, ReferralError, REFERRAL_SHOP } from "../services/referrals.js";
 import { readMeta, trackCheckout, confirmationUrl } from "../services/meta-bookings.js";
+import { guardTools } from "../services/api-auth.js";
 
 // Re-validates server-side and records the referral. Never throws.
 function tryApplyReferral(code, phone, leadId, source) {
@@ -33,6 +34,7 @@ function tryApplyReferral(code, phone, leadId, source) {
 }
 
 const router = express.Router();
+router.use("/tools", guardTools);
 
 // ─── WHICH LEAD IS A TOOL CALL ABOUT? ────────────────────────────────────────
 // Tool calls come from the AI, which may format the phone differently from how it's stored

@@ -1,5 +1,6 @@
 import { buildSMSSystemPrompt, SPLIT_TAG } from "./prompts/index.js";
 import { createMessage, replyText } from "../services/claude.js";
+import { INTERNAL_TOKEN } from "../services/api-auth.js";
 
 // ─── SMS TOOLS ────────────────────────────────────────────────────────────────
 const smsTools = [
@@ -212,10 +213,10 @@ export async function runSMSAgent(messages, lead) {
             toolResult = { error: `Unknown tool: ${toolUse.name}` };
           } else {
             const toolResp = await fetch(
-              `https://purevision-backend-production.up.railway.app/tools/${endpoint}`,
+              `http://127.0.0.1:${process.env.PORT || 3000}/tools/${endpoint}`, // this same server
               {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'X-Internal-Token': INTERNAL_TOKEN },
                 // The model has no reliable way to know the lead's number (it once passed "unknown", and
                 // later whatever format the customer typed), so identity always comes from the lead record.
                 body: JSON.stringify({

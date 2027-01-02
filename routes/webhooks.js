@@ -18,8 +18,13 @@ import { markDeadIfExhausted, repointLeadPhone } from "../services/fire-leads.js
 import { isValidTwilioSignature } from "../services/twilio-signature.js";
 import { findLeadForInbound } from "../services/lead-lookup.js";
 import { referrals, safeReferral } from "../services/referrals.js";
+import { guardLeadWebhook } from "../services/lead-guard.js";
 
 const router = express.Router();
+
+const guardGhl = guardLeadWebhook();
+// A booking page save is stored without a text (see the sms-only route)
+const guardSmsOnly = guardLeadWebhook({ acceptsAdminSecret: true, textless: req => req.body?.source === 'booking_page' });
 
 function mapLead(payload, fieldMapping) {
   // Prefer an explicit special sent in the payload (e.g. the booking page's
@@ -203,7 +208,7 @@ router.post("/webhooks/square", async (req, res) => {
 });
 
 // ─── ROUTE: GHL WEBHOOK ───────────────────────────────────────────────────────
-router.post("/webhook/ghl/:shopId", async (req, res) => {
+router.post("/webhook/ghl/:shopId", guardGhl, async (req, res) => {
   const { shopId } = req.params;
   const shop = SHOP_CONFIGS[shopId];
 
@@ -547,7 +552,7 @@ function recordDemoConsent(leadId, phone, body, staff) {
 }
 
 // ─── SMS-ONLY WEBHOOK ─────────────────────────────────────────────────────────
-router.post("/webhook/sms-only/:shopId", async (req, res) => {
+router.post("/webhook/sms-only/:shopId", guardSmsOnly, async (req, res) => {
   const { shopId } = req.params;
   const shop = SHOP_CONFIGS[shopId];
   if (!shop) return res.status(404).json({ error: "Shop not found" });

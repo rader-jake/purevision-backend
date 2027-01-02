@@ -2,8 +2,11 @@ import express from "express";
 import { google } from "googleapis";
 import { db } from "../db/connection.js";
 import { createMessage, replyText } from '../services/claude.js';
+import { guardDashboard } from '../services/api-auth.js';
 
 const router = express.Router();
+// Customer data: the dashboard's server only (see services/api-auth.js)
+router.use(['/api/conversations', '/api/call-logs', '/api/leads', '/dashboard/data'], guardDashboard);
 
 // ─── ROUTE: HEALTH CHECK ──────────────────────────────────────────────────────
 router.get("/health", (_, res) => res.json({ status: "ok" }));
@@ -12,7 +15,7 @@ router.get("/health", (_, res) => res.json({ status: "ok" }));
 router.get('/api/call-logs/:shopId', (req, res) => {
   const { password } = req.query;
   const ok = password === 'purevision2026' || (req.params.shopId === 'shopdesk-demo' && password === 'shopdesk2026');
-  if (!ok) return res.status(401).json({ error: 'Unauthorized' });
+  if (!req.staff && !ok) return res.status(401).json({ error: 'Unauthorized' });
 
   const logs = db.prepare(`
     SELECT * FROM call_logs WHERE shop_id = ? ORDER BY created_at DESC
@@ -42,7 +45,7 @@ router.post('/api/login', (req, res) => {
 // ─── JORDY SMS CONVERSATIONS ──────────────────────────────────────────────────
 router.get('/api/conversations/pure-vision-tints', async (req, res) => {
   const { password } = req.query;
-  if (password !== 'purevision2026') return res.status(401).json({ error: 'Unauthorized' });
+  if (!req.staff && password !== 'purevision2026') return res.status(401).json({ error: 'Unauthorized' });
   const leads = db.prepare('SELECT * FROM leads WHERE shop_id = ?').all('pure-vision-tints');
   const leadIds = leads.map(l => l.id);
   if (!leadIds.length) return res.json([]);
@@ -58,7 +61,7 @@ router.get('/api/conversations/pure-vision-tints', async (req, res) => {
 // APEX WINDOW TINTING SMS CONVERSATIONS
 router.get('/api/conversations/apex-window-tinting', async (req, res) => {
   const { password } = req.query;
-  if (password !== 'apex2026') return res.status(401).json({ error: 'Unauthorized' });
+  if (!req.staff && password !== 'apex2026') return res.status(401).json({ error: 'Unauthorized' });
   const leads = db.prepare('SELECT * FROM leads WHERE shop_id = ?').all('apex-window-tinting');
   const leadIds = leads.map(l => l.id);
   if (!leadIds.length) return res.json([]);
@@ -72,7 +75,7 @@ router.get('/api/conversations/apex-window-tinting', async (req, res) => {
 // ─── ROUTE: DASHBOARD DATA ────────────────────────────────────────────────────
 router.get('/dashboard/data/:shopId', async (req, res) => {
   const { password } = req.query;
-  if (password !== 'purevision2026') return res.status(401).json({ error: 'Unauthorized' });
+  if (!req.staff && password !== 'purevision2026') return res.status(401).json({ error: 'Unauthorized' });
 
   try {
     const leads = db.prepare('SELECT * FROM leads WHERE shop_id = ? ORDER BY created_at DESC').all(req.params.shopId);
@@ -120,7 +123,7 @@ router.get('/dashboard/data/:shopId', async (req, res) => {
 // ─── ROUTE: SHOPDESK DEMO SMS CONVERSATIONS ───────────────────────────────────
 router.get('/api/conversations/shopdesk-demo', async (req, res) => {
   const { password } = req.query;
-  if (password !== 'shopdesk2026') return res.status(401).json({ error: 'Unauthorized' });
+  if (!req.staff && password !== 'shopdesk2026') return res.status(401).json({ error: 'Unauthorized' });
   const leads = db.prepare('SELECT * FROM leads WHERE shop_id = ?').all('shopdesk-demo');
   const leadIds = leads.map(l => l.id);
   if (!leadIds.length) return res.json([]);
@@ -135,7 +138,7 @@ router.get('/api/conversations/shopdesk-demo', async (req, res) => {
 
 router.get('/api/conversations/backyard-fun-pools', async (req, res) => {
   const { password } = req.query;
-  if (password !== 'backyardfun2026') return res.status(401).json({ error: 'Unauthorized' });
+  if (!req.staff && password !== 'backyardfun2026') return res.status(401).json({ error: 'Unauthorized' });
   const leads = db.prepare('SELECT * FROM leads WHERE shop_id = ?').all('backyard-fun-pools');
   const leadIds = leads.map(l => l.id);
   if (!leadIds.length) return res.json([]);
@@ -150,7 +153,7 @@ router.get('/api/conversations/backyard-fun-pools', async (req, res) => {
 
 router.get('/api/conversations/pro-auto-designs', async (req, res) => {
   const { password } = req.query;
-  if (password !== 'proauto2026') return res.status(401).json({ error: 'Unauthorized' });
+  if (!req.staff && password !== 'proauto2026') return res.status(401).json({ error: 'Unauthorized' });
   const leads = db.prepare('SELECT * FROM leads WHERE shop_id = ?').all('pro-auto-designs');
   const leadIds = leads.map(l => l.id);
   if (!leadIds.length) return res.json([]);
@@ -165,7 +168,7 @@ router.get('/api/conversations/pro-auto-designs', async (req, res) => {
 
 router.get('/api/conversations/integrity-claims', async (req, res) => {
   const { password } = req.query;
-  if (password !== 'integrity2026') return res.status(401).json({ error: 'Unauthorized' });
+  if (!req.staff && password !== 'integrity2026') return res.status(401).json({ error: 'Unauthorized' });
   const leads = db.prepare('SELECT * FROM leads WHERE shop_id = ?').all('integrity-claims');
   const leadIds = leads.map(l => l.id);
   if (!leadIds.length) return res.json([]);
@@ -179,7 +182,7 @@ router.get('/api/conversations/integrity-claims', async (req, res) => {
 // ─── LING DASHBOARD ───────────────────────────────────────────────────────────
 router.get('/api/conversations/:shopId', async (req, res) => {
   const { password } = req.query;
-  if (password !== 'southwestepoxy') return res.status(401).json({ error: 'Unauthorized' });
+  if (!req.staff && password !== 'southwestepoxy') return res.status(401).json({ error: 'Unauthorized' });
   const leads = db.prepare('SELECT * FROM leads WHERE shop_id = ?').all(req.params.shopId);
   const leadIds = leads.map(l => l.id);
   if (!leadIds.length) return res.json([]);
